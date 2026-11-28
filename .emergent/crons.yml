@@ -15,3 +15,11 @@ crons:
     endpoint: "{{BASE_URL}}/api/cron/impuestos-vencimiento"
     method: POST
     enabled: true
+
+  - name: seguro-caducidad
+    description: "Notifica a líder y coordinador de la ciudad siete días antes del vencimiento de seguros vehiculares"
+    cron: "0 8 * * *"
+    timezone: "America/Guayaquil"
+    endpoint: "{{BASE_URL}}/api/cron/seguros-vencimiento"
+    method: POST
+    enabled: true
