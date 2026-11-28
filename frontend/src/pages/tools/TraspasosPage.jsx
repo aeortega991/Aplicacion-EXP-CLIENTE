@@ -76,12 +76,25 @@ export default function TraspasosPage() {
     else setSelected(tools.map((t) => t.tool_id));
   };
 
+  const downloadPdf = async (batchId) => {
+    const pdf = await api.get(`/tools/transfers/${batchId}/pdf`, { responseType: "blob" });
+    const url = window.URL.createObjectURL(new Blob([pdf.data], { type: "application/pdf" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", `traspaso_${batchId.slice(0, 8)}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (!fromId || !toId) { toast.error("Selecciona bodega origen y destino"); return; }
     if (fromId === toId) { toast.error("Origen y destino deben ser diferentes"); return; }
     if (selected.length === 0) { toast.error("Selecciona al menos una herramienta"); return; }
     setSubmitting(true);
+    let confirmed;
     try {
       const { data } = await api.post("/tools/transfers", {
         from_warehouse_id: fromId,
@@ -89,42 +102,44 @@ export default function TraspasosPage() {
         tool_ids: selected,
         notas: notas || null,
       });
-      const pdf = await api.get(`/tools/transfers/${data.batch_id}/pdf`, { responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([pdf.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `traspaso_${data.batch_id.slice(0, 8)}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-      const enviados = data.emails_enviados.length;
-      const omitidos = data.emails_omitidos.length;
-      toast.success(
-        `${data.total_herramientas} herramientas trasladadas · ${data.from_warehouse.ciudad} → ${data.to_warehouse.ciudad} · PDF descargado · ${enviados} correo(s)${omitidos ? ` · ${omitidos} omitido(s)` : ""}`
-      );
-      setSelected([]); setNotas("");
-      loadAll();
+      confirmed = data;
+    } catch (err) {
+      toast.error(`${formatApiError(err)}. Comprueba el historial antes de reintentar.`);
+      // Un error de red puede suceder después de que el backend confirmara el movimiento.
+      try { await loadAll(); } catch (_) {}
+      setSubmitting(false);
+      return;
+    }
+
+    // El servidor confirmó el movimiento. No hay que repetirlo si falla el acta.
+    const enviados = confirmed.emails_enviados?.length || 0;
+    const omitidos = confirmed.emails_omitidos?.length || 0;
+    toast.success(
+      `${confirmed.total_herramientas} herramienta(s) trasladada(s) · ${confirmed.from_warehouse.ciudad} → ${confirmed.to_warehouse.ciudad} · ${enviados} correo(s) enviados${omitidos ? ` · ${omitidos} omitido(s)` : ""}`
+    );
+    setSelected([]);
+    setNotas("");
+    try {
+      await downloadPdf(confirmed.batch_id);
+    } catch (err) {
+      toast.warning("Traspaso confirmado. No fue posible descargar el acta PDF; puedes recuperarla en Traspasos recientes.");
+    }
+    try {
+      await loadAll();
       if (fromId) {
-        const r = await api.get(`/tools/warehouses/${fromId}/tools`);
-        setTools(r.data);
+        const { data } = await api.get(`/tools/warehouses/${fromId}/tools`);
+        setTools(data);
       }
     } catch (err) {
-      toast.error(formatApiError(err));
-    } finally { setSubmitting(false); }
+      toast.warning("Traspaso confirmado. Actualiza la página para consultar el inventario.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const downloadTransferPdf = async (batch_id) => {
     try {
-      const pdf = await api.get(`/tools/transfers/${batch_id}/pdf`, { responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([pdf.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `traspaso_${batch_id.slice(0, 8)}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
+      await downloadPdf(batch_id);
     } catch { toast.error("PDF no disponible"); }
   };
 
