@@ -36,7 +36,7 @@ export const MODULES = [
       { key: "Aseguradora", label: "Aseguradora", type: "text" },
       { key: "Poliza seguro", label: "Póliza", type: "text" },
       { key: "Fecha de inicio", label: "Fecha Inicio", type: "date" },
-      { key: "Fecha de Vencimiento", label: "Fecha Vencimiento", type: "date" },
+      { key: "Fecha de Vencimiento", label: "Fecha Vencimiento", type: "date", required: true },
       { key: "Importe Pagado ()", label: "Importe Pagado ($)", type: "number" },
       { key: "Fecha de Pago", label: "Fecha de Pago", type: "date" },
       { key: "Estado Poliza", label: "Estado Póliza", type: "select", options: ["Vigente", "Vencida", "Por Vencer"] },
