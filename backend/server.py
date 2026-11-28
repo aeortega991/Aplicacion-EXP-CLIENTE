@@ -2570,9 +2570,9 @@ def _build_assignment_pdf(recipient: dict, tools_list: list, batch_id: str, crea
         title = titles.get(kind, "Acta de Herramientas")
 
     story = []
-    story.append(Paragraph(title, styles["Hred"]))
+    story.append(Paragraph(escape(str(title)), styles["Hred"]))
     ref = escape(codigo) if codigo else batch_id[:8]
-    story.append(Paragraph(f"{'Código' if codigo else 'Batch'}: <b>{ref}</b> · Fecha: {escape(fecha_hora or datetime.now().strftime('%Y-%m-%d %H:%M'))} · Generado por: {escape(creator_name)}", styles["Small"]))
+    story.append(Paragraph(f"{'Código' if codigo else 'Batch'}: <b>{ref}</b> · Fecha: {escape(str(fecha_hora or datetime.now().strftime('%Y-%m-%d %H:%M')))} · Generado por: {escape(str(creator_name or "-"))}", styles["Small"]))
     story.append(Spacer(1, 12))
 
     # Recipient section varies by kind
@@ -2597,6 +2597,7 @@ def _build_assignment_pdf(recipient: dict, tools_list: list, batch_id: str, crea
             ["Bodega DESTINO", t.get("nombre","-"), "Ciudad", t.get("ciudad") or "-"],
         ]
 
+    tech_data = [[str(value if value is not None else "-") for value in row] for row in tech_data]
     tbl = Table(tech_data, colWidths=[1.3*inch, 2.3*inch, 1.1*inch, 2.0*inch])
     tbl.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (0,-1), colors.HexColor("#F3F4F6")),
@@ -2623,7 +2624,7 @@ def _build_assignment_pdf(recipient: dict, tools_list: list, batch_id: str, crea
         val = float(tool.get("valor") or 0)
         total += val
         rows.append([
-            tool.get("tool_id") or "-",
+            str(tool.get("tool_id") or "-"),
             str(tool.get("marca") or "-")[:22],
             str(tool.get("modelo") or "-")[:22],
             str(tool.get("serie") or "-")[:20],
@@ -2659,8 +2660,10 @@ def _build_assignment_pdf(recipient: dict, tools_list: list, batch_id: str, crea
     story.append(fs)
 
     doc.build(story)
-    buf.seek(0)
-    return buf.getvalue()
+    pdf_bytes = buf.getvalue()
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("ReportLab no devolvió un archivo PDF válido")
+    return pdf_bytes
 
 async def _next_assignment_code() -> str:
     year = datetime.now(timezone(timedelta(hours=-5))).year
@@ -2937,7 +2940,7 @@ async def create_assignments_batch(payload: AssignmentBatchIn, user: dict = Depe
     return {
         "batch_id": batch_id,
         "traspaso_confirmado": True,
-        "pdf_disponible": pdf_ready,
+        "pdf_disponible": bool(pdf_bytes),
         "total_herramientas": len(tools_docs),
         "valor_total": round(total, 2),
         "destination_type": dest,
@@ -2950,7 +2953,12 @@ async def get_batch_pdf(batch_id: str, user: dict = Depends(get_current_user)):
     b = await db.tool_assignment_batches.find_one({"id": batch_id}, {"_id": 0})
     if not b:
         raise HTTPException(status_code=404, detail="Acta no encontrada")
-    if not b.get("pdf_hex"):  # regenerar sin repetir la asignación
+    stored_hex = b.get("pdf_hex")
+    try:
+        stored_pdf = bytes.fromhex(stored_hex) if stored_hex else b""
+    except (ValueError, TypeError):
+        stored_pdf = b""
+    if not stored_pdf.startswith(b"%PDF-"):  # regenerar sin repetir la asignación
         tech = await db.tool_technicians.find_one({"id": b.get("technician_id")}, {"_id": 0}) or {}
         tools_docs = await db.tools.find({"id": {"$in": b.get("tool_ids", [])}}, {"_id": 0}).to_list(5000)
         try:
@@ -2959,8 +2967,8 @@ async def get_batch_pdf(batch_id: str, user: dict = Depends(get_current_user)):
             logging.exception("Fallo al regenerar acta %s", batch_id)
             raise HTTPException(status_code=500, detail="No se pudo generar el acta. Intenta nuevamente.")
         await db.tool_assignment_batches.update_one({"id": batch_id}, {"$set": {"pdf_hex": pdf_hex}})
-        b["pdf_hex"] = pdf_hex
-    pdf_bytes = bytes.fromhex(b["pdf_hex"])
+        stored_pdf = bytes.fromhex(pdf_hex)
+    pdf_bytes = stored_pdf
     from io import BytesIO
     fname = b.get("codigo") or f"acta_{batch_id[:8]}"
     return StreamingResponse(
@@ -3613,7 +3621,11 @@ async def get_transfer_pdf(batch_id: str, user: dict = Depends(get_current_user)
     if not b:
         raise HTTPException(status_code=404, detail="Acta no encontrada")
     pdf_hex = b.get("pdf_hex")
-    if not pdf_hex:
+    try:
+        pdf_bytes = bytes.fromhex(pdf_hex) if pdf_hex else b""
+    except (ValueError, TypeError):
+        pdf_bytes = b""
+    if not pdf_bytes.startswith(b"%PDF-"):
         # Regenerar actas de lotes registrados aun cuando falló su PDF inicial.
         src = await db.tool_warehouses.find_one({"id": b.get("from_warehouse_id")}, {"_id": 0})
         dst = await db.tool_warehouses.find_one({"id": b.get("to_warehouse_id")}, {"_id": 0})
@@ -3632,13 +3644,16 @@ async def get_transfer_pdf(batch_id: str, user: dict = Depends(get_current_user)
                 kind="transfer",
                 title=f"Acta de Traspaso — {b.get('from_ciudad')} → {b.get('to_ciudad')}",
             ).hex()
+            pdf_bytes = bytes.fromhex(pdf_hex)
+            if not pdf_bytes.startswith(b"%PDF-"):
+                raise ValueError("El acta regenerada no es un PDF válido")
             await db.tool_transfers.update_one({"id": batch_id}, {"$set": {"pdf_hex": pdf_hex}})
         except Exception:
             logging.exception("No fue posible regenerar el acta de traspaso %s", batch_id)
             raise HTTPException(503, "El traspaso se realizó; no fue posible generar el PDF. Intenta descargarlo desde el historial")
     from io import BytesIO
     return StreamingResponse(
-        BytesIO(bytes.fromhex(pdf_hex)),
+        BytesIO(pdf_bytes),
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="traspaso_{batch_id[:8]}.pdf"'},
     )
