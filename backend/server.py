@@ -4862,6 +4862,20 @@ async def _send_tax_due_notices():
                 except DuplicateKeyError:
                     skipped += 1
                     continue
+            # Bloqueo atómico por destinatario/fecha: evita dos correos simultáneos.
+            # Si el proceso cae, la reserva expira en una hora y se podrá reintentar.
+            lease_cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            claimed = await db.tax_due_notices.find_one_and_update(
+                {"_id": key, "$or": [
+                    {"status": {"$in": ["pending", "failed"]}},
+                    {"status": "sending", "sending_at": {"$lt": lease_cutoff}},
+                ]},
+                {"$set": {"status": "sending",
+                          "sending_at": datetime.now(timezone.utc).isoformat()}},
+                return_document=ReturnDocument.AFTER)
+            if not claimed:
+                skipped += 1
+                continue
             placa = escape(str(tax.get("Placa Vehiculo") or "—"))
             tipo = escape(str(tax.get("Tipo Impuesto") or "Impuesto vehicular"))
             ciudad = escape(city)
