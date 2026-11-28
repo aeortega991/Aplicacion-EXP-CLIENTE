@@ -96,7 +96,7 @@ export default function ModulePage({ moduleKey }) {
     const sources = [...new Set(mod.fields.filter((f) => f.dynamicSource).map((f) => f.dynamicSource))];
     sources.forEach(async (src) => {
       try {
-        const { data } = await api.get(src === "ciudades" ? "/cities" : src === "multas_viajes" ? "/modules/multas/viajes" : `/modules/${src}`);
+        const { data } = await api.get(src === "ciudades" ? "/cities" : src === "multas_viajes" ? "/modules/multas/viajes" : src === "lideres" ? "/modules/impuestos/lideres" : `/modules/${src}`);
         setDynamicOptions((s) => ({ ...s, [src]: src === "ciudades" ? (data.cities || []).map((n) => ({ nombre: n })) : data }));
       } catch {}
     });
@@ -212,6 +212,9 @@ export default function ModulePage({ moduleKey }) {
     if (f.options) return f.options;
     if (f.dynamicSource) {
       let rows = dynamicOptions[f.dynamicSource] || [];
+      if (moduleKey === "impuestos" && f.key === "Responsable") {
+        rows = rows.filter(r => String(r.ciudad || "").toUpperCase() === String(formData.Ciudad || "").toUpperCase());
+      }
       if (f.sourceFilter) {
         rows = rows.filter((r) => String(r[f.sourceFilter.key] || "").toLowerCase() === String(f.sourceFilter.equals).toLowerCase());
       }
@@ -403,7 +406,7 @@ export default function ModulePage({ moduleKey }) {
           <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {mod.fields.map((f) => {
               // Hide fields with autoGenerate (backend generates on create). Show as read-only on edit.
-              if (f.autoGenerate && !editing && moduleKey !== "multas") return null;
+              if (f.autoGenerate && !editing && !["multas", "impuestos"].includes(moduleKey)) return null;
               const value = f.derived ? derivedData[f.key] : formData[f.key];
               const isDerived = !!f.derived;
               const isAuto = !!f.autoGenerate;
@@ -415,13 +418,16 @@ export default function ModulePage({ moduleKey }) {
                   {isDerived ? (
                     <Input id={f.key} value={value ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : isAuto ? (
-                    <Input id={f.key} value={(moduleKey === "multas" && !editing) ? "Automático al guardar" : (moduleKey === "flota" && f.key === "Nro") ? fmtFlotaId(formData[f.key]) : (formData[f.key] ?? "")} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
+                    <Input id={f.key} value={(["multas", "impuestos"].includes(moduleKey) && !editing) ? "Automático al guardar" : (moduleKey === "flota" && f.key === "Nro") ? fmtFlotaId(formData[f.key]) : (formData[f.key] ?? "")} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : f.readOnly ? (
                     <Input id={f.key} value={formData[f.key] ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : f.type === "select" ? (
                     <Select
                       value={formData[f.key] ? String(formData[f.key]) : ""}
                       onValueChange={(v) => setFormData((s) => {
+                        if (moduleKey === "impuestos" && f.key === "Ciudad") {
+                          return { ...s, Ciudad: v, Responsable: "" };
+                        }
                         if (moduleKey === "multas" && f.key === "Nro Viaje") {
                           const trip = (dynamicOptions.multas_viajes || []).find(t => t["Codigo Viaje"] === v);
                           return { ...s, "Nro Viaje": v,
