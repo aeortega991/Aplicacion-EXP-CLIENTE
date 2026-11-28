@@ -295,18 +295,21 @@ def create_liquidaciones_router(db, current_user, effective_perms):
         ]
         docs = await db.tp_sap_tickets.aggregate(pipeline).to_list(10000)
         sap_counts = {clean(x["_id"]): x for x in docs}
-        # Mostrar solo prestadores externos registrados y activos, nunca técnicos internos.
+        # El selector siempre lista TODOS los prestadores externos activos del módulo,
+        # aunque todavía no tengan tickets SAP importados para el período consultado.
+        # El conteo permite distinguir falta de datos de problemas de catálogo.
         catalog = await db.tp_workshops.find(
-            {"codigo_sap": {"$in": list(sap_counts)}, "activo": True}, {"_id": 0}).to_list(5000)
+            {"activo": True}, {"_id": 0}).to_list(5000)
         items = []
         for tech in catalog:
             key = clean(tech.get("codigo_sap"))
+            if not key:
+                continue
             source = sap_counts.get(key)
-            if source:
-                items.append({"codigo": key,
-                              "nombre": clean(tech.get("nombre")) or source["nombre"],
-                              "tickets": source["tickets"]})
-        return {"items": sorted(items, key=lambda x: x["nombre"])}
+            items.append({"codigo": key,
+                          "nombre": clean(tech.get("nombre")) or (source["nombre"] if source else key),
+                          "tickets": source["tickets"] if source else 0})
+        return {"items": sorted(items, key=lambda x: (x["nombre"], x["codigo"]))}
 
     @router.get("/liquidaciones/especiales")
     async def special_tariffs(tecnico_codigo: str, user: dict = Depends(current_user)):
