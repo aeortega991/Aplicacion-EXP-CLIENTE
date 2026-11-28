@@ -856,6 +856,8 @@ async def _validate_tax_fields(data: dict, user: dict) -> dict:
     if not leader:
         raise HTTPException(400, "El responsable debe ser un líder asignado a la ciudad seleccionada")
     due = str(data.get("Fecha caducidad") or "").strip()
+    if not due:
+        raise HTTPException(400, "La fecha de caducidad es obligatoria")
     if due:
         try:
             if datetime.strptime(due, "%Y-%m-%d").strftime("%Y-%m-%d") != due:
