@@ -15,7 +15,7 @@ export default function LiquidacionesPage(){
   const {user,can}=useAuth();
   const canEdit=can("tp_liquidaciones","edit");
   const canEditClosed=["admin","coordinador"].includes(user?.role);
-  const [period,setPeriod]=useState(()=>new Date().toLocaleDateString("en-CA",{year:"numeric",month:"2-digit"}).slice(0,7));
+  const [period,setPeriod]=useState(()=>`${new Date().getFullYear()}-${String(new Date().getMonth()+1).padStart(2,"0")}`);
   const [technicianCode,setTechnicianCode]=useState("");
   const [techs,setTechs]=useState([]);
   const [kms,setKms]=useState({}),[preview,setPreview]=useState(null);
