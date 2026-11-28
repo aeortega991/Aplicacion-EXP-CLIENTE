@@ -4957,6 +4957,99 @@ async def _send_tax_due_notices():
             "rango": [from_date, until]}
 
 
+async def _send_insurance_due_notices():
+    """Aviso de seguro a T-7 con destinatarios según ciudad del vehículo."""
+    if not EMAIL_KEY:
+        raise HTTPException(503, "Servicio de correo no configurado")
+    today = datetime.now(timezone(timedelta(hours=-5))).date()
+    start, end = today.isoformat(), (today + timedelta(days=7)).isoformat()
+    policies = await db.seguros.find(
+        {"Fecha de Vencimiento": {"$gte": start, "$lte": end}}, {"_id": 0}
+    ).to_list(10000)
+    sent = skipped = failed = 0
+    for policy in policies:
+        policy_id = str(policy.get("id") or "")
+        plate = _norm(policy.get("Placa Vehiculo"))
+        due = str(policy.get("Fecha de Vencimiento") or "")[:10]
+        if not policy_id or not plate:
+            skipped += 1
+            continue
+        vehicle = await db.flota.find_one({"Placa Vehiculo": plate},
+                                          {"_id": 0, "Ubicacion": 1})
+        city = _norm(vehicle.get("Ubicacion")) if vehicle else ""
+        if not city:
+            skipped += 1
+            logging.warning("Seguro %s (%s): vehículo sin ciudad registrada", policy_id, plate)
+            continue
+        for email, recipient in await _tax_due_recipients(city):
+            # Clave única por póliza / vencimiento / destinatario, independiente del cron.
+            key = f"{policy_id}|{due}|{email}"
+            if not await db.insurance_due_notices.find_one({"_id": key}):
+                try:
+                    await db.insurance_due_notices.insert_one({
+                        "_id": key, "policy_id": policy_id, "fecha_vencimiento": due,
+                        "email": email, "status": "pending",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                except DuplicateKeyError:
+                    pass
+            lease_cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            claim = await db.insurance_due_notices.find_one_and_update(
+                {"_id": key, "$or": [
+                    {"status": {"$in": ["pending", "failed"]}},
+                    {"status": "sending", "sending_at": {"$lt": lease_cutoff}},
+                ]},
+                {"$set": {"status": "sending",
+                          "sending_at": datetime.now(timezone.utc).isoformat()}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if not claim:
+                skipped += 1
+                continue
+            subject = f"Alerta de vencimiento de seguro — {plate}"
+            safe_name = escape(str(recipient.get("name") or "Responsable"))
+            safe_plate = escape(plate)
+            safe_company = escape(str(policy.get("Aseguradora") or "—"))
+            safe_policy = escape(str(policy.get("Poliza seguro") or "—"))
+            safe_city = escape(city)
+            safe_due = escape(due)
+            html = (
+                '<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto">'
+                '<h2 style="color:#0033a0">Seguro vehicular próximo a vencer</h2>'
+                f'<p>Hola {safe_name},</p>'
+                f'<p>La póliza <b>{safe_policy}</b> de <b>{safe_company}</b> '
+                f'del vehículo <b>{safe_plate}</b>, ciudad <b>{safe_city}</b>, '
+                f'vence el <b>{safe_due}</b>.</p>'
+                '<p>Por favor coordina su renovación antes del vencimiento.</p>'
+                '</div>'
+            )
+            try:
+                await _send_email(to=email, subject=subject, html=html)
+                await db.insurance_due_notices.update_one(
+                    {"_id": key}, {"$set": {
+                        "status": "sent", "sent_at": datetime.now(timezone.utc).isoformat()}})
+                sent += 1
+            except Exception as exc:
+                logging.warning("Aviso seguro %s: %s", key, exc)
+                await db.insurance_due_notices.update_one({"_id": key},
+                    {"$set": {"status": "failed", "error": str(exc)[:300]}})
+                failed += 1
+    return {"enviados": sent, "omitidos": skipped, "fallidos": failed,
+            "rango": [start, end]}
+
+
+@api.post("/cron/seguros-vencimiento")
+async def cron_insurance_due(background_tasks: BackgroundTasks,
+                             authorization: Optional[str] = Header(None)):
+    """Tarea programada independiente; el webhook recibe respuesta inmediata."""
+    import hmac
+    token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(401, "No autorizado")
+    background_tasks.add_task(_send_insurance_due_notices)
+    return response_structure(data={"queued": True}, message="Revisión de seguros encolada")
+
+
 @api.post("/cron/impuestos-vencimiento")
 async def cron_tax_due(background_tasks: BackgroundTasks, authorization: Optional[str] = Header(None)):
     """Ejecutar 1 vez al día desde un scheduler externo con WEBHOOK_CRON_SECRET."""
