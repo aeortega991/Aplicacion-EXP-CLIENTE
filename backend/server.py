@@ -3523,66 +3523,78 @@ async def create_transfer(payload: TransferIn, user: dict = Depends(get_current_
     except Exception:
         logging.exception("Traspaso %s completado, pero no se pudo guardar el acta PDF", batch_id)
 
-    # Emails: admin + bodega genérica (WAREHOUSE_EMAIL) and both warehouses' emails if present
-    total = sum(float(t.get("valor") or 0) for t in tools_docs)
-    tool_rows_html = "".join([
-        f'<tr><td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("tool_id") or ""))}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB">{escape(str(t.get("marca") or ""))} {escape(str(t.get("modelo") or ""))}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("serie") or "-"))}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace;text-align:right">${float(t.get("valor") or 0):,.2f}</td></tr>'
-        for t in tools_docs
-    ])
-    subject = f"Acta de traspaso Bodega {src.get('ciudad')} → Bodega {dst.get('ciudad')} · {len(tools_docs)} herramientas"
-    html = (
-        '<table role="presentation" width="100%" style="max-width:640px;margin:0 auto;font-family:Arial,sans-serif;background:#ffffff">'
-        f'<tr><td style="padding:22px 24px;border-bottom:3px solid #2563EB">'
-        f'<h2 style="margin:0;color:#111827">Acta de traspaso entre bodegas</h2>'
-        f'<p style="margin:4px 0 0;color:#6B7280;font-size:12px">Enviado por {escape(EMAIL_FROM_NAME)}</p></td></tr>'
-        '<tr><td style="padding:18px 24px;color:#111827;font-size:14px">'
-        f'<p><strong>Origen:</strong> {escape(str(src.get("nombre") or ""))} — {escape(str(src.get("ciudad") or ""))}</p>'
-        f'<p><strong>Destino:</strong> {escape(str(dst.get("nombre") or ""))} — {escape(str(dst.get("ciudad") or ""))}</p>'
-        f'<p><strong>Fecha:</strong> {today} · <strong>Autorizado por:</strong> {escape(creator_name)}</p>'
-        + (f'<p><strong>Notas:</strong> {escape(str(payload.notas or ""))}</p>' if payload.notas else "")
-        + '<table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:12px">'
-        '<thead><tr style="background:#111827;color:white">'
-        '<th style="padding:6px 8px;text-align:left">ID</th><th style="padding:6px 8px;text-align:left">Herramienta</th>'
-        '<th style="padding:6px 8px;text-align:left">Serie</th><th style="padding:6px 8px;text-align:right">Valor</th></tr></thead>'
-        f'<tbody>{tool_rows_html}'
-        f'<tr><td colspan="3" style="padding:8px;text-align:right;background:#2563EB;color:white;font-weight:bold">TOTAL</td>'
-        f'<td style="padding:8px;text-align:right;background:#2563EB;color:white;font-weight:bold;font-family:monospace">${total:,.2f}</td></tr>'
-        '</tbody></table>'
-        '</td></tr>'
-        '<tr><td style="padding:14px 24px;background:#F9FAFB;color:#6B7280;font-size:11px;border-top:1px solid #E5E7EB">'
-        f'Este correo fue generado automáticamente por {escape(EMAIL_FROM_NAME)}. Nunca solicitamos contraseñas ni datos de tarjeta por correo.'
-        '</td></tr></table>'
-    )
-    recipients = []
-    if src.get("email"): recipients.append(("Bodega Origen", src["email"]))
-    if dst.get("email"): recipients.append(("Bodega Destino", dst["email"]))
-    if creator and creator.get("email"): recipients.append(("Responsable", creator["email"]))
-    generic = os.environ.get("WAREHOUSE_EMAIL")
-    if generic and not any(r[1].lower() == generic.lower() for r in recipients):
-        recipients.append(("Bodega General", generic))
-
-    # Dedupe by email
-    seen = set()
-    dedup_recipients = []
-    for who, addr in recipients:
-        low = (addr or "").lower()
-        if not low or low in seen: continue
-        seen.add(low)
-        dedup_recipients.append((who, addr))
-
+    # Correos y formato informativo son efectos secundarios. No pueden invalidar
+    # un movimiento cuyo inventario e historial ya se guardaron.
+    total = sum(_num(t.get("valor")) for t in tools_docs)
     emails_sent, emails_skipped = [], []
-    for who, addr in dedup_recipients:
-        try:
-            eid = await _send_email(to=addr, subject=subject, html=html)
-            emails_sent.append({"tipo": who, "email": addr, "email_id": eid})
-        except Exception as e:
-            emails_skipped.append({"tipo": who, "email": addr, "error": str(e)})
+    try:
+        # Emails: admin + bodega genérica (WAREHOUSE_EMAIL) and both warehouses' emails if present
+        total = sum(float(t.get("valor") or 0) for t in tools_docs)
+        tool_rows_html = "".join([
+            f'<tr><td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("tool_id") or ""))}</td>'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB">{escape(str(t.get("marca") or ""))} {escape(str(t.get("modelo") or ""))}</td>'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("serie") or "-"))}</td>'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace;text-align:right">${float(t.get("valor") or 0):,.2f}</td></tr>'
+            for t in tools_docs
+        ])
+        subject = f"Acta de traspaso Bodega {src.get('ciudad')} → Bodega {dst.get('ciudad')} · {len(tools_docs)} herramientas"
+        html = (
+            '<table role="presentation" width="100%" style="max-width:640px;margin:0 auto;font-family:Arial,sans-serif;background:#ffffff">'
+            f'<tr><td style="padding:22px 24px;border-bottom:3px solid #2563EB">'
+            f'<h2 style="margin:0;color:#111827">Acta de traspaso entre bodegas</h2>'
+            f'<p style="margin:4px 0 0;color:#6B7280;font-size:12px">Enviado por {escape(EMAIL_FROM_NAME)}</p></td></tr>'
+            '<tr><td style="padding:18px 24px;color:#111827;font-size:14px">'
+            f'<p><strong>Origen:</strong> {escape(str(src.get("nombre") or ""))} — {escape(str(src.get("ciudad") or ""))}</p>'
+            f'<p><strong>Destino:</strong> {escape(str(dst.get("nombre") or ""))} — {escape(str(dst.get("ciudad") or ""))}</p>'
+            f'<p><strong>Fecha:</strong> {today} · <strong>Autorizado por:</strong> {escape(creator_name)}</p>'
+            + (f'<p><strong>Notas:</strong> {escape(str(payload.notas or ""))}</p>' if payload.notas else "")
+            + '<table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:12px">'
+            '<thead><tr style="background:#111827;color:white">'
+            '<th style="padding:6px 8px;text-align:left">ID</th><th style="padding:6px 8px;text-align:left">Herramienta</th>'
+            '<th style="padding:6px 8px;text-align:left">Serie</th><th style="padding:6px 8px;text-align:right">Valor</th></tr></thead>'
+            f'<tbody>{tool_rows_html}'
+            f'<tr><td colspan="3" style="padding:8px;text-align:right;background:#2563EB;color:white;font-weight:bold">TOTAL</td>'
+            f'<td style="padding:8px;text-align:right;background:#2563EB;color:white;font-weight:bold;font-family:monospace">${total:,.2f}</td></tr>'
+            '</tbody></table>'
+            '</td></tr>'
+            '<tr><td style="padding:14px 24px;background:#F9FAFB;color:#6B7280;font-size:11px;border-top:1px solid #E5E7EB">'
+            f'Este correo fue generado automáticamente por {escape(EMAIL_FROM_NAME)}. Nunca solicitamos contraseñas ni datos de tarjeta por correo.'
+            '</td></tr></table>'
+        )
+        recipients = []
+        if src.get("email"): recipients.append(("Bodega Origen", src["email"]))
+        if dst.get("email"): recipients.append(("Bodega Destino", dst["email"]))
+        if creator and creator.get("email"): recipients.append(("Responsable", creator["email"]))
+        generic = os.environ.get("WAREHOUSE_EMAIL")
+        if generic and not any(r[1].lower() == generic.lower() for r in recipients):
+            recipients.append(("Bodega General", generic))
+
+        # Dedupe by email
+        seen = set()
+        dedup_recipients = []
+        for who, addr in recipients:
+            low = (addr or "").lower()
+            if not low or low in seen: continue
+            seen.add(low)
+            dedup_recipients.append((who, addr))
+
+        emails_sent, emails_skipped = [], []
+        for who, addr in dedup_recipients:
+            try:
+                eid = await _send_email(to=addr, subject=subject, html=html)
+                emails_sent.append({"tipo": who, "email": addr, "email_id": eid})
+            except Exception as e:
+                emails_skipped.append({"tipo": who, "email": addr, "error": str(e)})
+
+
+    except Exception as exc:
+        logging.exception("Traspaso %s confirmado; error preparando notificaciones", batch_id)
+        emails_skipped.append({"tipo": "Notificaciones", "error": str(exc)})
 
     return {
         "batch_id": batch_id,
+        "traspaso_confirmado": True,
+        "pdf_disponible": pdf_ready,
         "total_herramientas": len(tools_docs),
         "valor_total": round(total, 2),
         "from_warehouse": {"id": src["id"], "ciudad": src.get("ciudad")},
