@@ -2936,6 +2936,8 @@ async def create_assignments_batch(payload: AssignmentBatchIn, user: dict = Depe
 
     return {
         "batch_id": batch_id,
+        "traspaso_confirmado": True,
+        "pdf_disponible": pdf_ready,
         "total_herramientas": len(tools_docs),
         "valor_total": round(total, 2),
         "destination_type": dest,
@@ -3430,6 +3432,9 @@ async def create_transfer(payload: TransferIn, user: dict = Depends(get_current_
     if not src or not dst:
         raise HTTPException(status_code=404, detail="Bodega no encontrada")
 
+    if len(payload.tool_ids) != len(set(payload.tool_ids)):
+        raise HTTPException(status_code=400, detail="No repitas una herramienta en el mismo traspaso")
+
     tools_docs = []
     active_assignments = []
     for tid in payload.tool_ids:
@@ -3446,43 +3451,77 @@ async def create_transfer(payload: TransferIn, user: dict = Depends(get_current_
 
     today = datetime.now(timezone.utc).date().isoformat()
     batch_id = str(uuid.uuid4())
-    for a, tool in zip(active_assignments, tools_docs):
-        await db.tool_assignments.update_one(
-            {"id": a["id"]},
-            {"$set": {"estado": "Devuelta", "fecha_devolucion": today, "_returned_by": user["username"], "transfer_batch_id": batch_id}},
-        )
-        await db.tool_assignments.insert_one({
-            "id": str(uuid.uuid4()),
-            "tool_id": tool["id"],
-            "technician_id": None,
-            "warehouse_id": dst["id"],
-            "destination_type": "warehouse",
-            "batch_id": batch_id,
-            "fecha_asignacion": today,
-            "fecha_devolucion": None,
-            "estado": "Vigente",
-            "_created_by": user["username"],
-            "source": "transfer",
-        })
+    moved = []
+    try:
+        # Compare-and-swap: si otro usuario ya trasladó una herramienta no avanzar
+        # con un origen desactualizado. Revertir los cambios efectuados en este lote.
+        for a, tool in zip(active_assignments, tools_docs):
+            changed = await db.tool_assignments.update_one(
+                {"id": a["id"], "tool_id": tool["id"], "estado": "Vigente",
+                 "warehouse_id": src["id"], "destination_type": "warehouse"},
+                {"$set": {"estado": "Devuelta", "fecha_devolucion": today,
+                          "_returned_by": user["username"], "transfer_batch_id": batch_id}},
+            )
+            if changed.modified_count != 1:
+                raise HTTPException(status_code=409, detail="El inventario cambió. Actualiza el listado antes de trasladar")
+            moved.append(a)
+            await db.tool_assignments.insert_one({
+                "id": str(uuid.uuid4()),
+                "tool_id": tool["id"],
+                "technician_id": None,
+                "warehouse_id": dst["id"],
+                "destination_type": "warehouse",
+                "batch_id": batch_id,
+                "fecha_asignacion": today,
+                "fecha_devolucion": None,
+                "estado": "Vigente",
+                "_created_by": user["username"],
+                "source": "transfer",
+            })
 
-    creator = await db.users.find_one({"id": user["id"]}, {"_id": 0})
-    creator_name = (creator.get("name") if creator else None) or user.get("username")
-    pdf_bytes = _build_assignment_pdf(
-        {"from": src, "to": dst}, tools_docs, batch_id, creator_name, kind="transfer",
-        title=f"Acta de Traspaso — {src.get('ciudad')} → {dst.get('ciudad')}",
-    )
-    await db.tool_transfers.insert_one({
-        "id": batch_id,
-        "from_warehouse_id": src["id"],
-        "to_warehouse_id": dst["id"],
-        "from_ciudad": src.get("ciudad"),
-        "to_ciudad": dst.get("ciudad"),
-        "tool_ids": [t["id"] for t in tools_docs],
-        "notas": (payload.notas or None),
-        "fecha": today,
-        "pdf_hex": pdf_bytes.hex(),
-        "created_by": user["username"],
-    })
+        creator = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+        creator_name = (creator.get("name") if creator else None) or user.get("username")
+        # Registrar el lote antes de intentar generar PDF o enviar correos.
+        await db.tool_transfers.insert_one({
+            "id": batch_id,
+            "from_warehouse_id": src["id"], "to_warehouse_id": dst["id"],
+            "from_ciudad": src.get("ciudad"), "to_ciudad": dst.get("ciudad"),
+            "from_warehouse_nombre": src.get("nombre"), "to_warehouse_nombre": dst.get("nombre"),
+            "tool_ids": [t["id"] for t in tools_docs],
+            "notas": (payload.notas or None), "fecha": today, "pdf_hex": None,
+            "created_by": user["username"], "creator_name": creator_name,
+            "estado": "Completado",
+        })
+    except Exception as exc:
+        # Compensación para errores de BD antes de registrar el traspaso.
+        # No borra asignaciones previas ajenas a este lote.
+        try:
+            await db.tool_assignments.delete_many({"batch_id": batch_id, "source": "transfer"})
+            for a in moved:
+                await db.tool_assignments.update_one(
+                    {"id": a["id"], "transfer_batch_id": batch_id},
+                    {"$set": {"estado": a["estado"], "fecha_devolucion": a.get("fecha_devolucion")},
+                     "$unset": {"_returned_by": "", "transfer_batch_id": ""}},
+                )
+        except Exception:
+            logging.exception("Fallo al revertir el lote de traspaso %s; requiere revisión manual", batch_id)
+        if isinstance(exc, HTTPException):
+            raise
+        logging.exception("No fue posible guardar el traspaso %s", batch_id)
+        raise HTTPException(503, "No se pudo confirmar el traspaso; consulta el historial antes de reintentar")
+
+    # Fallar aquí NO debe marcar como fallido un movimiento de inventario ya confirmado.
+    pdf_ready = False
+    try:
+        pdf_bytes = _build_assignment_pdf(
+            {"from": src, "to": dst}, tools_docs, batch_id, creator_name, kind="transfer",
+            title=f"Acta de Traspaso — {src.get('ciudad')} → {dst.get('ciudad')}",
+        )
+        await db.tool_transfers.update_one({"id": batch_id},
+                                           {"$set": {"pdf_hex": pdf_bytes.hex()}})
+        pdf_ready = True
+    except Exception:
+        logging.exception("Traspaso %s completado, pero no se pudo guardar el acta PDF", batch_id)
 
     # Emails: admin + bodega genérica (WAREHOUSE_EMAIL) and both warehouses' emails if present
     total = sum(float(t.get("valor") or 0) for t in tools_docs)
@@ -3562,14 +3601,36 @@ async def get_transfer_pdf(batch_id: str, user: dict = Depends(get_current_user)
     b = await db.tool_transfers.find_one({"id": batch_id}, {"_id": 0})
     if not b:
         raise HTTPException(status_code=404, detail="Acta no encontrada")
-    pdf_bytes = bytes.fromhex(b["pdf_hex"])
+    pdf_hex = b.get("pdf_hex")
+    if not pdf_hex:
+        # Regenerar actas de lotes registrados aun cuando falló su PDF inicial.
+        src = await db.tool_warehouses.find_one({"id": b.get("from_warehouse_id")}, {"_id": 0})
+        dst = await db.tool_warehouses.find_one({"id": b.get("to_warehouse_id")}, {"_id": 0})
+        if not src or not dst:
+            raise HTTPException(503, "No se puede regenerar el acta: faltan bodegas")
+        tools_docs = []
+        for tid in b.get("tool_ids") or []:
+            item = await db.tools.find_one({"id": tid}, {"_id": 0})
+            if not item:
+                raise HTTPException(503, "No se puede regenerar el acta: falta una herramienta")
+            tools_docs.append(item)
+        try:
+            pdf_hex = _build_assignment_pdf(
+                {"from": src, "to": dst}, tools_docs, batch_id,
+                b.get("creator_name") or b.get("created_by") or "Sistema",
+                kind="transfer",
+                title=f"Acta de Traspaso — {b.get('from_ciudad')} → {b.get('to_ciudad')}",
+            ).hex()
+            await db.tool_transfers.update_one({"id": batch_id}, {"$set": {"pdf_hex": pdf_hex}})
+        except Exception:
+            logging.exception("No fue posible regenerar el acta de traspaso %s", batch_id)
+            raise HTTPException(503, "El traspaso se realizó; no fue posible generar el PDF. Intenta descargarlo desde el historial")
     from io import BytesIO
     return StreamingResponse(
-        BytesIO(pdf_bytes),
+        BytesIO(bytes.fromhex(pdf_hex)),
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="traspaso_{batch_id[:8]}.pdf"'},
     )
-
 
 # ============================================================================
 # Bulk operations & Warehouse inventory PDF & Technician history
