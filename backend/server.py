@@ -880,6 +880,41 @@ async def _next_impuesto_number() -> int:
     return counter["seq"]
 
 
+async def _validate_insurance_fields(data: dict, user: dict) -> dict:
+    """La placa proviene del catálogo de flota; su ciudad controla el acceso."""
+    plate = _norm(data.get("Placa Vehiculo"))
+    vehicle = await db.flota.find_one({"Placa Vehiculo": plate},
+                                     {"_id": 0, "Placa Vehiculo": 1, "Ubicacion": 1})
+    if not vehicle:
+        raise HTTPException(400, "Selecciona una placa existente en Flota")
+    city = _norm(vehicle.get("Ubicacion"))
+    allowed = await _resolve_cities("seguros", user, None)
+    if allowed is not None and city not in allowed:
+        raise HTTPException(403, "El vehículo no corresponde a tu ciudad autorizada")
+    due = str(data.get("Fecha de Vencimiento") or "").strip()
+    if due:
+        try:
+            if datetime.strptime(due, "%Y-%m-%d").strftime("%Y-%m-%d") != due:
+                raise ValueError("invalid date")
+        except ValueError:
+            raise HTTPException(400, "Fecha de vencimiento inválida (AAAA-MM-DD)")
+    data["Placa Vehiculo"] = plate
+    return data
+
+
+async def _next_insurance_number() -> int:
+    """Reservar un número consecutivo sin aceptar un valor enviado por el usuario."""
+    historic = await db.seguros.find({}, {"_id": 0, "Nro": 1}).to_list(50000)
+    highest = max((int(d["Nro"]) for d in historic
+                   if str(d.get("Nro") or "").isdigit()), default=0)
+    await db.counters.update_one({"_id": "seguros_nro"},
+                                 {"$max": {"seq": highest}}, upsert=True)
+    counter = await db.counters.find_one_and_update(
+        {"_id": "seguros_nro"}, {"$inc": {"seq": 1}},
+        return_document=ReturnDocument.AFTER)
+    return counter["seq"]
+
+
 @api.post("/modules/{module}")
 async def create_record(module: str, payload: RecordIn, user: dict = Depends(get_current_user)):
     col = _validate_module(module)
@@ -891,6 +926,9 @@ async def create_record(module: str, payload: RecordIn, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="Registra los viajes desde Viaje salida")
     if module == "flota":
         await _flota_city(data)
+    if module == "seguros":
+        data = await _validate_insurance_fields(data, user)
+        data["Nro"] = await _next_insurance_number()
     if module == "impuestos":
         data = await _validate_tax_fields(data, user)
         data["Nro"] = await _next_impuesto_number()
@@ -935,6 +973,12 @@ async def update_record(module: str, record_id: str, payload: RecordIn, user: di
             raise HTTPException(status_code=400, detail="Completa este viaje desde Viaje retorno")
     if module == "flota":
         await _flota_city(data)
+    if module == "seguros":
+        original_insurance = await db.seguros.find_one({"id": record_id}, {"_id": 0})
+        if not original_insurance:
+            raise HTTPException(404, "Póliza no encontrada")
+        data = await _validate_insurance_fields({**original_insurance, **data}, user)
+        data["Nro"] = original_insurance.get("Nro")  # El secuencial no puede editarse.
     if module == "impuestos":
         original = await db.impuestos.find_one({"id": record_id}, {"_id": 0})
         if not original:
