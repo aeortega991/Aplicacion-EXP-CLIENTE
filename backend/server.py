@@ -4908,13 +4908,14 @@ async def _send_tax_due_notices():
 
 
 @api.post("/cron/impuestos-vencimiento")
-async def cron_tax_due(authorization: Optional[str] = Header(None)):
+async def cron_tax_due(background_tasks: BackgroundTasks, authorization: Optional[str] = Header(None)):
     """Ejecutar 1 vez al día desde un scheduler externo con WEBHOOK_CRON_SECRET."""
     import hmac
     token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(401, "No autorizado")
-    return await _send_tax_due_notices()
+    background_tasks.add_task(_send_tax_due_notices)
+    return response_structure(data={"queued": True}, message="Revisión de caducidad de impuestos encolada")
 
 
 
@@ -4964,8 +4965,7 @@ async def cron_route_reminder(background_tasks: BackgroundTasks, authorization: 
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="No autorizado")
     background_tasks.add_task(_send_route_reminders)
-    background_tasks.add_task(_send_tax_due_notices)
-    return response_structure(data={"queued": True}, message="Recordatorio de rutas y revisión de impuestos encolados")
+    return response_structure(data={"queued": True}, message="Recordatorio de rutas encolado")
 
 
 
