@@ -65,12 +65,25 @@ def make_dashboard(docs, workshops, periodo="", tecnico="", ciudad="", aprobacio
                 or estado and doc.get("estado") != estado):
             continue
         amount, count = settlement_values(doc)
+        totals = doc.get("totales") or {}
+        exp = decimal_value((totals.get("CS_Exp") or {}).get("total"))
+        com = decimal_value((totals.get("CS_Com") or {}).get("total"))
+        no_pay = totals.get("CS_NoPago") or {}
+        no_pay_count = int(no_pay.get("tickets") or 0)
+        savings = decimal_value(no_pay.get("ahorro_estimado"))
+        # Los snapshots anteriores no guardaban referencia económica de NoPago.
+        # No presentar ese faltante como ahorro cero comprobado.
+        unestimated = (max(0, int(no_pay.get("tickets_sin_estimacion") or 0))
+                       if "tickets_sin_estimacion" in no_pay else no_pay_count)
         selected.append({
             "id": doc.get("id"), "periodo": doc.get("periodo") or "",
             "tecnico_codigo": code,
             "tecnico_nombre": doc.get("tecnico_nombre") or workshop.get("nombre") or code,
             "ciudad": location, "estado": doc.get("estado") or "",
             "estado_aprobacion": approval, "importe_pagable": amount,
+            "importe_exp": exp, "importe_com": com,
+            "ahorro_estimado": savings, "tickets_no_pago": no_pay_count,
+            "tickets_sin_estimacion": unestimated,
             "tickets": count,
             "created_at": doc.get("created_at"),
             "closed_at": doc.get("closed_at"),
@@ -83,6 +96,8 @@ def make_dashboard(docs, workshops, periodo="", tecnico="", ciudad="", aprobacio
     month_data = defaultdict(lambda: {"pagable": Decimal("0"), "aprobado": Decimal("0"),
                                       "en_espera": Decimal("0"), "liquidaciones": 0})
     approved = waiting = Decimal("0")
+    total_exp = total_com = total_savings = Decimal("0")
+    total_no_pay = total_unestimated = 0
     total_tickets = 0
     for row in selected:
         amount = row["importe_pagable"]
@@ -90,6 +105,11 @@ def make_dashboard(docs, workshops, periodo="", tecnico="", ciudad="", aprobacio
         approved += amount if is_approved else Decimal("0")
         waiting += amount if not is_approved else Decimal("0")
         total_tickets += row["tickets"]
+        total_exp += row["importe_exp"]
+        total_com += row["importe_com"]
+        total_savings += row["ahorro_estimado"]
+        total_no_pay += row["tickets_no_pago"]
+        total_unestimated += row["tickets_sin_estimacion"]
         for bucket in (city_data[row["ciudad"]], tech_data[row["tecnico_codigo"]],
                        month_data[row["periodo"]]):
             bucket["pagable"] += amount
@@ -107,13 +127,25 @@ def make_dashboard(docs, workshops, periodo="", tecnico="", ciudad="", aprobacio
     pagable = approved + waiting
     selected.sort(key=lambda x: (x["periodo"], x["created_at"] or "", x["id"] or ""), reverse=True)
     offset = (pagina - 1) * limite
-    detail = [{**r, "importe_pagable": str(r["importe_pagable"])} for r in selected[offset:offset + limite]]
+    detail = [{**r, "importe_pagable": str(r["importe_pagable"]),
+               "importe_exp": str(r["importe_exp"]), "importe_com": str(r["importe_com"]),
+               "ahorro_estimado": str(r["ahorro_estimado"])}
+              for r in selected[offset:offset + limite]]
     return {
         "kpis": {"total_pagable": str(pagable), "total_aprobado": str(approved),
                  "total_en_espera": str(waiting), "liquidaciones": count,
                  "tickets": total_tickets,
                  "promedio": str((pagable / count).quantize(Decimal("0.01"))) if count else "0.00",
-                 "prestadores": len({x["tecnico_codigo"] for x in selected if x["tecnico_codigo"]})},
+                 "prestadores": len({x["tecnico_codigo"] for x in selected if x["tecnico_codigo"]}),
+                 "total_exp": str(total_exp), "total_com": str(total_com),
+                 "ahorro_estimado": str(total_savings),
+                 "tickets_no_pago": total_no_pay,
+                 "tickets_sin_estimacion": total_unestimated},
+        "origen_recursos": [
+            {"grupo": "Experiencia al Cliente", "codigo": "CS_Exp", "valor": float(total_exp)},
+            {"grupo": "Comercial", "codigo": "CS_Com", "valor": float(total_com)},
+            {"grupo": "No Pago · ahorro estimado", "codigo": "CS_NoPago", "valor": float(total_savings)},
+        ],
         "ciudades": sorted((chart_entry(k, "ciudad", v) for k, v in city_data.items()),
                            key=lambda x: x["pagable"], reverse=True),
         "tecnicos": sorted(({**chart_entry(k, "codigo", v),
