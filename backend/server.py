@@ -4962,7 +4962,8 @@ async def cron_route_reminder(background_tasks: BackgroundTasks, authorization: 
     if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
         raise HTTPException(status_code=401, detail="No autorizado")
     background_tasks.add_task(_send_route_reminders)
-    return response_structure(data={"queued": True}, message="Recordatorio de rutas encolado")
+    background_tasks.add_task(_send_tax_due_notices)
+    return response_structure(data={"queued": True}, message="Recordatorio de rutas y revisión de impuestos encolados")
 
 
 
