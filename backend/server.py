@@ -4878,7 +4878,7 @@ async def _send_tax_due_notices():
                 '</div>'
             )
             try:
-                await _send_email(email, subject, html)
+                await _send_email(to=email, subject=subject, html=html)
                 await db.tax_due_notices.update_one({"_id": key}, {"$set": {
                     "status": "sent", "sent_at": datetime.now(timezone.utc).isoformat()}})
                 sent += 1
