@@ -91,6 +91,7 @@ export default function TallerPayDashboard() {
   };
 
   const k = data?.kpis || {};
+  const funding = data?.origen_recursos || [];
   const cities = data?.ciudades || [];
   const technicians = data?.tecnicos || [];
   const months = data?.meses || [];
@@ -147,6 +148,48 @@ export default function TallerPayDashboard() {
         <KPI icon={ListChecks} label="Tickets procesados" value={numberFmt(k.tickets)} sub="Incluye no pagables" testId="kpi-tickets" />
         <KPI icon={ChartNoAxesCombined} label="Promedio" value={money(k.promedio)} sub="Pagable por liquidación" testId="kpi-promedio" />
       </div>
+
+      <Card className="p-5 border border-neutral-200 shadow-none" data-testid="chart-responsabilidad">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="font-semibold">Liquidado por responsable y ahorro estimado</h3>
+            <p className="text-xs text-neutral-500">
+              Experiencia al Cliente (CS_Exp) y Comercial (CS_Com): valores a liquidar.
+              No Pago (CS_NoPago): valor contractual evitado, no pagado.
+            </p>
+          </div>
+          <div className="text-xs text-neutral-600">
+            <span className="font-semibold">No pagables:</span> {numberFmt(k.tickets_no_pago || 0)} tickets
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+          <div className="rounded-md bg-neutral-50 border p-3"><p className="text-xs text-neutral-600">Experiencia al Cliente · Exp</p>
+            <p className="text-xl font-mono font-bold">{money(k.total_exp)}</p></div>
+          <div className="rounded-md bg-neutral-50 border p-3"><p className="text-xs text-neutral-600">Comercial · Com</p>
+            <p className="text-xl font-mono font-bold">{money(k.total_com)}</p></div>
+          <div className="rounded-md bg-neutral-50 border p-3"><p className="text-xs text-neutral-600">No Pago · Ahorro estimado</p>
+            <p className="text-xl font-mono font-bold">{money(k.ahorro_estimado)}</p></div>
+        </div>
+        {funding.every(x => !x.valor) ? <div className="py-10 text-center text-neutral-500 text-sm">
+          Sin valores estimables para los filtros aplicados.
+        </div> : <ResponsiveContainer width="100%" height={270}>
+          <BarChart data={funding} margin={{ top: 10, right: 15, bottom: 5, left: 10 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+            <XAxis dataKey="codigo" tick={{ fontSize: 12 }} />
+            <YAxis tick={{ fontSize: 11 }} tickFormatter={v => `${v}`} />
+            <Tooltip formatter={v => money(v)} labelFormatter={(_, payload) => payload?.[0]?.payload?.grupo || ""} />
+            <Bar dataKey="valor" name="USD" radius={[4,4,0,0]}>
+              {funding.map(item => <Cell key={item.codigo} fill={item.codigo === "CS_Exp" ? "#0033a0" : item.codigo === "CS_Com" ? "#10B981" : "#F59E0B"} />)}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>}
+        <p className="mt-3 text-xs text-neutral-500">
+          El ahorro NoPago se estima con el tarifario normal (mano de obra, sin kilómetros hipotéticos).
+          {k.tickets_sin_estimacion > 0 && <span className="text-amber-700 font-medium">
+            {" "}{numberFmt(k.tickets_sin_estimacion)} tickets sin estimación por falta de tarifa o por pertenecer a liquidaciones anteriores.
+          </span>}
+        </p>
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="p-5 border border-neutral-200 shadow-none lg:col-span-2" data-testid="chart-ciudades">
