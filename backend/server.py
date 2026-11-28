@@ -825,6 +825,59 @@ async def _next_multa_number():
     return counter["seq"]
 
 
+@api.get("/modules/impuestos/lideres")
+async def tax_leaders(user: dict = Depends(get_current_user)):
+    """Opciones de responsables: únicamente líderes vigentes con ciudad."""
+    if user.get("role") != "admin":
+        perms = await _effective_perms(user)
+        if not (perms.get("veh_impuestos", {}).get("view") or perms.get("veh_impuestos", {}).get("edit")):
+            raise HTTPException(403, "Sin permiso para consultar responsables de impuestos")
+    cities = await _resolve_cities("impuestos", user, None)
+    users = await db.users.find({"role": "lider"}, {"_id": 0, "id": 1, "name": 1,
+                                                      "ciudad": 1}).sort("name", 1).to_list(10000)
+    return [{"nombre": u.get("name"), "ciudad": _norm(u.get("ciudad"))}
+            for u in users if u.get("name") and u.get("ciudad")
+            and (cities is None or _norm(u.get("ciudad")) in cities)]
+
+
+async def _validate_tax_fields(data: dict, user: dict) -> dict:
+    """Valida contra catálogos vivos; no aceptar valores inyectados desde cliente."""
+    plate = str(data.get("Placa Vehiculo") or "").strip().upper()
+    if not plate or not await db.flota.find_one({"Placa Vehiculo": plate}, {"_id": 1}):
+        raise HTTPException(400, "Selecciona una placa existente en Flota")
+    city = _norm(data.get("Ciudad"))
+    if not city or not await db.cities.find_one({"nombre": city}, {"_id": 1}):
+        raise HTTPException(400, "Selecciona una ciudad del catálogo")
+    allowed = await _resolve_cities("impuestos", user, None)
+    if allowed is not None and city not in allowed:
+        raise HTTPException(403, "Ciudad no autorizada")
+    name = str(data.get("Responsable") or "").strip()
+    leader = await db.users.find_one({"role": "lider", "name": name, "ciudad": city}, {"_id": 0, "id": 1})
+    if not leader:
+        raise HTTPException(400, "El responsable debe ser un líder asignado a la ciudad seleccionada")
+    due = str(data.get("Fecha caducidad") or "").strip()
+    if due:
+        try:
+            if datetime.strptime(due, "%Y-%m-%d").strftime("%Y-%m-%d") != due:
+                raise ValueError("invalid")
+        except ValueError:
+            raise HTTPException(400, "Fecha caducidad inválida; use AAAA-MM-DD")
+    data.update({"Placa Vehiculo": plate, "Ciudad": city, "Responsable": name,
+                 "Fecha caducidad": due or None})
+    return data
+
+
+async def _next_impuesto_number() -> int:
+    """Secuencial único con reserva atómica, respetando los datos históricos."""
+    existing = await db.impuestos.find({}, {"_id": 0, "Nro": 1}).to_list(50000)
+    maximum = max((int(x["Nro"]) for x in existing if str(x.get("Nro") or "").isdigit()), default=0)
+    await db.counters.update_one({"_id": "impuestos_nro"},
+                                 {"$max": {"seq": maximum}}, upsert=True)
+    counter = await db.counters.find_one_and_update(
+        {"_id": "impuestos_nro"}, {"$inc": {"seq": 1}}, return_document=ReturnDocument.AFTER)
+    return counter["seq"]
+
+
 @api.post("/modules/{module}")
 async def create_record(module: str, payload: RecordIn, user: dict = Depends(get_current_user)):
     col = _validate_module(module)
@@ -836,6 +889,9 @@ async def create_record(module: str, payload: RecordIn, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="Registra los viajes desde Viaje salida")
     if module == "flota":
         await _flota_city(data)
+    if module == "impuestos":
+        data = await _validate_tax_fields(data, user)
+        data["Nro"] = await _next_impuesto_number()
     if module == "multas":
         data.update(await _multa_trip_fields(data.get("Nro Viaje"), user))
         data["Nro"] = await _next_multa_number()
@@ -877,6 +933,12 @@ async def update_record(module: str, record_id: str, payload: RecordIn, user: di
             raise HTTPException(status_code=400, detail="Completa este viaje desde Viaje retorno")
     if module == "flota":
         await _flota_city(data)
+    if module == "impuestos":
+        original = await db.impuestos.find_one({"id": record_id}, {"_id": 0})
+        if not original:
+            raise HTTPException(404, "Impuesto no encontrado")
+        data = await _validate_tax_fields({**original, **data}, user)
+        data["Nro"] = original.get("Nro")  # Nunca permitir modificar secuencial
     if module == "multas":
         existing = await db.multas.find_one({"id": record_id}, {"_id": 0,
             "Nro": 1, "Nro Viaje": 1, "Placa Vehículo": 1, "Conductor": 1})
