@@ -15,7 +15,7 @@ export default function LiquidacionesPage(){
   const {user,can}=useAuth();
   const canEdit=can("tp_liquidaciones","edit");
   const canEditClosed=["admin","coordinador"].includes(user?.role);
-  const [period,setPeriod]=useState("2026-10");
+  const [period,setPeriod]=useState(()=>new Date().toLocaleDateString("en-CA",{year:"numeric",month:"2-digit"}).slice(0,7));
   const [technicianCode,setTechnicianCode]=useState("");
   const [techs,setTechs]=useState([]);
   const [kms,setKms]=useState({}),[preview,setPreview]=useState(null);
@@ -47,6 +47,8 @@ export default function LiquidacionesPage(){
   },[technicianCode]);
   useEffect(()=>{loadSpecial()},[loadSpecial]);
   const permittedLines=lines.filter(x=>x.activo);
+  const selectedExternal=techs.find(x=>x.codigo===technicianCode);
+  const hasSapTickets=!!selectedExternal?.tickets;
 
   const getPayload=()=>({periodo:period,tecnico_codigo:technicianCode,kilometros:kms});
   const previewNow=async()=>{
@@ -111,21 +113,22 @@ export default function LiquidacionesPage(){
   return <div className="p-4 sm:p-8 space-y-6" data-testid="tallerpay-liquidaciones">
     <div><p className="text-xs uppercase tracking-widest text-neutral-500">Pago a talleres</p>
       <h1 className="text-3xl font-bold">Liquidaciones</h1>
-      <p className="text-sm text-neutral-500">Selecciona un técnico del sistema y el mes de solución. Se liquidan únicamente los tickets asignados a ese técnico en SAP, usando sus propias tarifas.</p></div>
+      <p className="text-sm text-neutral-500">Selecciona un prestador externo registrado en Talleres tercerizados y el mes de solución. Solo se liquidan los tickets SAP cuyo código de técnico coincide con el código SAP del prestador.</p></div>
 
     <section className="p-5 bg-white rounded-lg border space-y-4">
-      <h2 className="font-semibold">1. Selección de período y técnico</h2>
+      <h2 className="font-semibold">1. Selección de período y prestador externo</h2>
       <div className="flex flex-wrap gap-3 items-end">
         <div className="space-y-1"><Label>Mes de solución</Label><Input type="month" value={period} onChange={e=>setPeriod(e.target.value)} className="w-44"/></div>
-        <div className="space-y-1"><Label>Técnico a liquidar</Label>
+        <div className="space-y-1"><Label>Prestador externo a liquidar</Label>
           <Select value={technicianCode||undefined} onValueChange={setTechnicianCode}>
-            <SelectTrigger className="min-w-72"><SelectValue placeholder="Seleccione un técnico de SAP"/></SelectTrigger>
-            <SelectContent>{techs.map(t=><SelectItem value={t.codigo} key={t.codigo}>{t.nombre||t.codigo} · {t.codigo} ({t.tickets} tickets)</SelectItem>)}</SelectContent>
+            <SelectTrigger className="min-w-72"><SelectValue placeholder="Seleccione un taller tercerizado"/></SelectTrigger>
+            <SelectContent>{techs.map(t=><SelectItem value={t.codigo} key={t.codigo}>{t.nombre||t.codigo} · {t.codigo} ({t.tickets} tickets SAP)</SelectItem>)}</SelectContent>
           </Select>
         </div>
       </div>
-      <p className="text-sm text-neutral-500">La selección es individual; no se solicita taller ni se combinan tickets de varios técnicos.</p>
-      <Button disabled={busy||!technicianCode} onClick={previewNow}><Search className="w-4 h-4 mr-2"/>Preparar liquidación</Button>
+      <p className="text-sm text-neutral-500">El selector muestra todos los prestadores externos activos del módulo, incluso sin tickets SAP en el mes seleccionado.</p>
+      {selectedExternal && !hasSapTickets && <p className="text-sm text-amber-700" role="status">Este prestador no tiene tickets SAP importados para {period}. Compruebe que el código SAP del prestador coincide con el código de técnico del archivo importado.</p>}
+      <Button disabled={busy||!technicianCode||!hasSapTickets} onClick={previewNow}><Search className="w-4 h-4 mr-2"/>Preparar liquidación</Button>
     </section>
 
     {technicianCode&&<section className="bg-white rounded-lg border p-4 space-y-3">
