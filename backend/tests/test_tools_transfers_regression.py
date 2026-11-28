@@ -7,6 +7,7 @@ import unittest
 import uuid
 from datetime import datetime, timezone
 from html import escape
+from typing import Optional
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -128,6 +129,41 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(current), 1)
         self.assertEqual(current[0]["warehouse_id"], "central")
         self.assertEqual(len(self.db.tool_transfers.docs), 0)
+
+    async def test_corrupt_transfer_pdf_is_regenerated(self):
+        def pdf(*args, **kwargs):
+            return b"%PDF-1.4 test regenerated"
+        async def email(**kwargs):
+            return "sent"
+        create = load_handler("create_transfer", self.db, pdf, email)
+        created = await create(self.payload, self.user)
+        self.db.tool_transfers.docs[0]["pdf_hex"] = "CORRUPT_HEX"
+        download = load_handler("get_transfer_pdf", self.db, pdf, email)
+        result = await download(created["batch_id"], self.user)
+        self.assertIsInstance(result, StreamingResponse)
+        self.assertTrue(bytes.fromhex(self.db.tool_transfers.docs[0]["pdf_hex"]).startswith(b"%PDF-"))
+
+    def test_real_reportlab_generates_assignment_and_transfer_pdf(self):
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_build_assignment_pdf")
+        namespace = {"Optional": Optional, "datetime": datetime, "escape": escape}
+        module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+        exec(compile(module, "server.py", "exec"), namespace)
+        make_pdf = namespace["_build_assignment_pdf"]
+        sample_tools = [{"id": "t1", "tool_id": "TL-0001", "marca": "ACME",
+                         "modelo": "Equipo & medición", "serie": "XYZ-01",
+                         "valor": 35.5, "fecha_compra": None}]
+        tech = {"nombre": "Alex", "apellido": "Prueba", "ciudad": "AMBATO",
+                "codigo": None, "cedula": None, "email": None}
+        origin = {"nombre": "Central", "ciudad": "CUENCA"}
+        dest = {"nombre": "Bodega Ambato", "ciudad": "AMBATO"}
+        for kind, recipient in (("technician", tech), ("transfer", {"from": origin, "to": dest})):
+            with self.subTest(kind=kind):
+                pdf_bytes = make_pdf(recipient, sample_tools, "batch1234",
+                                     "Usuario", kind=kind, title="Acta de pruebas & control")
+                self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+                self.assertGreater(len(pdf_bytes), 500)
 
     async def test_pdf_can_be_regenerated_from_transfer_history(self):
         def pdf(*args, **kwargs):
