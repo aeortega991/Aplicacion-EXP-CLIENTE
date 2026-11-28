@@ -2572,7 +2572,7 @@ def _build_assignment_pdf(recipient: dict, tools_list: list, batch_id: str, crea
     story = []
     story.append(Paragraph(escape(str(title)), styles["Hred"]))
     ref = escape(codigo) if codigo else batch_id[:8]
-    story.append(Paragraph(f"{'Código' if codigo else 'Batch'}: <b>{ref}</b> · Fecha: {escape(str(fecha_hora or datetime.now().strftime('%Y-%m-%d %H:%M')))} · Generado por: {escape(str(creator_name or "-"))}", styles["Small"]))
+    story.append(Paragraph(f"{'Código' if codigo else 'Batch'}: <b>{ref}</b> · Fecha: {escape(str(fecha_hora or datetime.now().strftime('%Y-%m-%d %H:%M')))} · Generado por: {escape(str(creator_name or '-'))}", styles["Small"]))
     story.append(Spacer(1, 12))
 
     # Recipient section varies by kind
