@@ -15,6 +15,14 @@ from fastapi import HTTPException
 from starlette.responses import StreamingResponse
 
 
+class FakeCursor:
+    def __init__(self, docs):
+        self.docs = docs
+
+    async def to_list(self, limit):
+        return self.docs[:limit]
+
+
 class FakeCollection:
     def __init__(self, docs=None):
         self.docs = [dict(d) for d in (docs or [])]
@@ -25,6 +33,10 @@ class FakeCollection:
             if all(document.get(key) == value for key, value in query.items()):
                 return dict(document)
         return None
+
+    def find(self, query, projection=None):
+        options = query.get("id", {}).get("$in", [])
+        return FakeCursor([dict(d) for d in self.docs if d.get("id") in options])
 
     async def update_one(self, query, update):
         for document in self.docs:
@@ -63,6 +75,10 @@ class FakeDB:
         ])
         self.users = FakeCollection([{"id": "u1", "name": "Usuario", "email": "usuario@example.com"}])
         self.tool_transfers = FakeCollection()
+        self.tool_assignment_batches = FakeCollection()
+        self.tool_technicians = FakeCollection([
+            {"id": "tech1", "nombre": "Alex", "apellido": "Prueba", "ciudad": "AMBATO"}
+        ])
 
 
 def load_handler(name, db, pdf, email):
@@ -77,7 +93,7 @@ def load_handler(name, db, pdf, email):
         "db": db, "uuid": uuid, "datetime": datetime, "timezone": timezone,
         "HTTPException": HTTPException, "logging": logging, "os": os,
         "escape": escape, "_require_resource_edit": permission,
-        "_build_assignment_pdf": pdf, "_send_email": email,
+        "_build_assignment_pdf": pdf, "_assignment_pdf_from_batch": pdf, "_send_email": email,
         "_num": lambda value: float(value or 0), "EMAIL_FROM_NAME": "Control de Flota",
         "StreamingResponse": StreamingResponse, "TransferIn": object,
     }
@@ -129,6 +145,24 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(current), 1)
         self.assertEqual(current[0]["warehouse_id"], "central")
         self.assertEqual(len(self.db.tool_transfers.docs), 0)
+
+    async def test_corrupt_assignment_pdf_is_regenerated_without_new_assignment(self):
+        batch_id = "batch-one"
+        self.db.tool_assignment_batches.docs.append({
+            "id": batch_id, "technician_id": "tech1", "tool_ids": ["t1"],
+            "pdf_hex": "INVALID_HEX", "codigo": "AS-2026-000001",
+            "creator_name": "Usuario",
+        })
+        def pdf(*args, **kwargs):
+            return b"%PDF-1.4 assignment restored"
+        async def email(**kwargs):
+            return "sent"
+        download = load_handler("get_batch_pdf", self.db, pdf, email)
+        result = await download(batch_id, self.user)
+        self.assertIsInstance(result, StreamingResponse)
+        saved = self.db.tool_assignment_batches.docs[0]
+        self.assertTrue(bytes.fromhex(saved["pdf_hex"]).startswith(b"%PDF-"))
+        self.assertEqual(len(self.db.tool_assignments.docs), 1)
 
     async def test_corrupt_transfer_pdf_is_regenerated(self):
         def pdf(*args, **kwargs):
