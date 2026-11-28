@@ -177,6 +177,29 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(result, StreamingResponse)
         self.assertTrue(bytes.fromhex(self.db.tool_transfers.docs[0]["pdf_hex"]).startswith(b"%PDF-"))
 
+    def test_real_reportlab_generates_warehouse_inventory_pdf(self):
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_build_inventory_pdf")
+        namespace = {"datetime": datetime, "escape": escape}
+        module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+        exec(compile(module, "server.py", "exec"), namespace)
+        make_pdf = namespace["_build_inventory_pdf"]
+        wh = {"id": "ambato", "nombre": "Bodega Ambato", "ciudad": "AMBATO"}
+        items = [
+            {"tool_code": "TL-0001", "marca": "ACME", "modelo": "PRUEBA 3",
+             "serie": "PRUEBA 3", "fecha_compra": None, "fecha_ingreso": "2026-11-28", "valor": 3},
+            {"tool_code": "TL-0002", "marca": "ACME", "modelo": "PRUEBA & 4",
+             "serie": "PRUEBA 4", "fecha_compra": None, "fecha_ingreso": "2026-11-28", "valor": 4},
+            {"tool_code": "TL-0003", "marca": "ACME", "modelo": "PRUEBA 5",
+             "serie": "PRUEBA 5", "fecha_compra": None, "fecha_ingreso": "2026-11-28", "valor": 5},
+        ]
+        for current in (items, []):
+            with self.subTest(count=len(current)):
+                generated = make_pdf(wh, current, "Usuario")
+                self.assertTrue(generated.startswith(b"%PDF-"))
+                self.assertGreater(len(generated), 500)
+
     def test_real_reportlab_generates_assignment_and_transfer_pdf(self):
         source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
         node = next(n for n in ast.parse(source).body
