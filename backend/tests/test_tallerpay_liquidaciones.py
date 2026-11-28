@@ -115,6 +115,16 @@ class SettlementTests(unittest.TestCase):
         self.assertEqual(row["clasificacion"], "CS_NoPago")
         self.assertEqual(row["mano_obra"], "0.00")
         self.assertEqual(row["valor_km"], "0.00")
+        self.assertEqual(row["ahorro_estimado"], "13.00")
+        self.assertEqual(summarize([row])["CS_NoPago"]["ahorro_estimado"], "13.00")
+        self.assertEqual(summarize([row])["CS_NoPago"]["total"], "0.00")
+
+    def test_no_payment_without_tariff_is_unestimable(self):
+        no_pay_ticket = {**self.ticket, "asunto": "ENTREGA equipo"}
+        row = create_line(no_pay_ticket, self.workshop, {}, self.act, {}, {},
+                          self.promotions, {}, "0.20")
+        self.assertIsNone(row["ahorro_estimado"])
+        self.assertEqual(summarize([row])["CS_NoPago"]["tickets_sin_estimacion"], 1)
 
     def test_missing_line_or_act_blocks(self):
         row = create_line(self.ticket, self.workshop, {}, self.act, self.tariffs,
