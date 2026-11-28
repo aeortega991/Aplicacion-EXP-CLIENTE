@@ -8,7 +8,7 @@ import Hub from "@/pages/Hub";
 import AppLayout from "@/layouts/AppLayout";
 import ToolsLayout from "@/layouts/ToolsLayout";
 import TallerPayLayout from "@/layouts/TallerPayLayout";
-import TallerPayPage from "@/pages/tallerpay/TallerPayPage";
+import TallerPayDashboard from "@/pages/tallerpay/TallerPayDashboard";
 import TalleresPage from "@/pages/tallerpay/TalleresPage";
 import TarifarioMatrizPage from "@/pages/tallerpay/TarifarioMatrizPage";
 import CodificadorPage from "@/pages/tallerpay/CodificadorPage";
@@ -171,7 +171,7 @@ function App() {
             <Route path="dashboard" element={<AdminOnly><DocsDashboard /></AdminOnly>} />
           </Route>
           <Route path="/pago-talleres" element={<Protected><RequireTallerPayRole><TallerPayLayout /></RequireTallerPayRole></Protected>}>
-            <Route index element={<RequireAccess resource="tp_dashboard"><TallerPayPage section="dashboard" /></RequireAccess>} />
+            <Route index element={<RequireAccess resource="tp_dashboard"><TallerPayDashboard /></RequireAccess>} />
             <Route path="talleres" element={<RequireAccess resource="tp_talleres"><TalleresPage /></RequireAccess>} />
             <Route path="tarifarios" element={<RequireAccess resource="tp_tarifarios"><TarifarioMatrizPage /></RequireAccess>} />
             <Route path="productos" element={<RequireAccess resource="tp_tarifarios"><ProductosLineasPage /></RequireAccess>} />
