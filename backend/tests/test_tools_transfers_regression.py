@@ -1,0 +1,147 @@
+"""Regresiones del flujo de traspasos: PDF/email fallan sin invalidar inventario."""
+import ast
+import asyncio
+import logging
+import os
+import unittest
+import uuid
+from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi import HTTPException
+from starlette.responses import StreamingResponse
+
+
+class FakeCollection:
+    def __init__(self, docs=None):
+        self.docs = [dict(d) for d in (docs or [])]
+        self.fail_insert = False
+
+    async def find_one(self, query, projection=None):
+        for document in self.docs:
+            if all(document.get(key) == value for key, value in query.items()):
+                return dict(document)
+        return None
+
+    async def update_one(self, query, update):
+        for document in self.docs:
+            if all(document.get(key) == value for key, value in query.items()):
+                for key, value in update.get("$set", {}).items():
+                    document[key] = value
+                for key in update.get("$unset", {}):
+                    document.pop(key, None)
+                return SimpleNamespace(modified_count=1)
+        return SimpleNamespace(modified_count=0)
+
+    async def insert_one(self, doc):
+        if self.fail_insert:
+            raise RuntimeError("Falla de base de datos simulada")
+        self.docs.append(dict(doc))
+        return SimpleNamespace(inserted_id=doc.get("id"))
+
+    async def delete_many(self, query):
+        self.docs = [doc for doc in self.docs
+                     if not all(doc.get(key) == value for key, value in query.items())]
+
+
+class FakeDB:
+    def __init__(self):
+        self.tool_warehouses = FakeCollection([
+            {"id": "central", "nombre": "Bodega Central", "ciudad": "CENTRAL", "email": "central@example.com"},
+            {"id": "ambato", "nombre": "Bodega Ambato", "ciudad": "AMBATO", "email": "ambato@example.com"},
+        ])
+        self.tools = FakeCollection([
+            {"id": "t1", "tool_id": "TL-0003", "marca": "ACME", "modelo": "Prueba", "serie": "P5", "valor": 5},
+        ])
+        self.tool_assignments = FakeCollection([
+            {"id": "a1", "tool_id": "t1", "warehouse_id": "central",
+             "destination_type": "warehouse", "estado": "Vigente",
+             "fecha_devolucion": None},
+        ])
+        self.users = FakeCollection([{"id": "u1", "name": "Usuario", "email": "usuario@example.com"}])
+        self.tool_transfers = FakeCollection()
+
+
+def load_handler(name, db, pdf, email):
+    source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+    node = next(n for n in ast.parse(source).body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+    node.decorator_list = []
+    # Dependencias de FastAPI se resuelven en ejecución normal; pruebas invocan la función directamente.
+    node.args.defaults = []
+    async def permission(resource, user):
+        return None
+    namespace = {
+        "db": db, "uuid": uuid, "datetime": datetime, "timezone": timezone,
+        "HTTPException": HTTPException, "logging": logging, "os": os,
+        "escape": escape, "_require_resource_edit": permission,
+        "_build_assignment_pdf": pdf, "_send_email": email,
+        "_num": lambda value: float(value or 0), "EMAIL_FROM_NAME": "Control de Flota",
+        "StreamingResponse": StreamingResponse,
+    }
+    module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+    exec(compile(module, str(Path(__file__)), "exec"), namespace)
+    return namespace[name]
+
+
+class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.db = FakeDB()
+        self.user = {"id": "u1", "username": "test"}
+        self.payload = SimpleNamespace(
+            tool_ids=["t1"], from_warehouse_id="central", to_warehouse_id="ambato", notas="prueba",
+        )
+
+    async def test_pdf_and_email_failure_do_not_invalidate_movement(self):
+        def pdf(*args, **kwargs):
+            raise RuntimeError("PDF no disponible")
+        async def email(**kwargs):
+            raise RuntimeError("SMTP no disponible")
+        handler = load_handler("create_transfer", self.db, pdf, email)
+        result = await handler(self.payload, self.user)
+        self.assertTrue(result["traspaso_confirmado"])
+        self.assertFalse(result["pdf_disponible"])
+        self.assertEqual(len(self.db.tool_transfers.docs), 1)
+        self.assertIsNone(self.db.tool_transfers.docs[0]["pdf_hex"])
+        current = [d for d in self.db.tool_assignments.docs if d["estado"] == "Vigente"]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0]["warehouse_id"], "ambato")
+        self.assertGreater(len(result["emails_omitidos"]), 0)
+        # El intento de repetir el mismo traslado no crea duplicados.
+        with self.assertRaises(HTTPException) as error:
+            await handler(self.payload, self.user)
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(len(self.db.tool_transfers.docs), 1)
+
+    async def test_database_failure_compensates_movement(self):
+        self.db.tool_transfers.fail_insert = True
+        def pdf(*args, **kwargs):
+            return b"%PDF-1.4"
+        async def email(**kwargs):
+            return "sent"
+        handler = load_handler("create_transfer", self.db, pdf, email)
+        with self.assertRaises(HTTPException) as error:
+            await handler(self.payload, self.user)
+        self.assertEqual(error.exception.status_code, 503)
+        current = [d for d in self.db.tool_assignments.docs if d["estado"] == "Vigente"]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0]["warehouse_id"], "central")
+        self.assertEqual(len(self.db.tool_transfers.docs), 0)
+
+    async def test_pdf_can_be_regenerated_from_transfer_history(self):
+        def pdf(*args, **kwargs):
+            return b"%PDF-1.4 test"
+        async def email(**kwargs):
+            return "sent"
+        create = load_handler("create_transfer", self.db, pdf, email)
+        created = await create(self.payload, self.user)
+        self.db.tool_transfers.docs[0]["pdf_hex"] = None
+        download = load_handler("get_transfer_pdf", self.db, pdf, email)
+        result = await download(created["batch_id"], self.user)
+        self.assertIsInstance(result, StreamingResponse)
+        self.assertTrue(self.db.tool_transfers.docs[0]["pdf_hex"].startswith("25504446"))
+
+
+if __name__ == "__main__":
+    unittest.main()
