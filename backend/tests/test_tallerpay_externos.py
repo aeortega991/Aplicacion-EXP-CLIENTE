@@ -68,6 +68,25 @@ class NoInternalTechniciansTests(unittest.IsolatedAsyncioTestCase):
             {"codigo_sap": "8000000287", "activo": True}, {"_id": 0})
         self.db.tp_special_tariffs.update_one.assert_awaited()
 
+    async def test_selector_lists_external_even_without_tickets(self):
+        """Los prestadores del módulo deben aparecer incluso sin tickets SAP en el mes."""
+        self.db.tp_sap_tickets.aggregate.return_value.to_list = AsyncMock(return_value=[
+            {"_id": "8000000287", "nombre": "Nombre SAP", "tickets": 4}
+        ])
+        self.db.tp_workshops.find.return_value.to_list = AsyncMock(return_value=[
+            {"codigo_sap": "8000000287", "nombre": "EXTERNO UNO", "activo": True},
+            {"codigo_sap": "8000000999", "nombre": "EXTERNO DOS", "activo": True},
+        ])
+        action = self.endpoint(self.liquidaciones, "/liquidaciones/tecnicos", "GET")
+        result = await action(periodo="2026-10", user=self.user)
+        self.db.tp_workshops.find.assert_called_with({"activo": True}, {"_id": 0})
+        by_code = {item["codigo"]: item for item in result["items"]}
+        self.assertEqual(len(by_code), 2)
+        self.assertEqual(by_code["8000000287"]["tickets"], 4)
+        self.assertEqual(by_code["8000000999"]["tickets"], 0)
+        self.assertEqual(by_code["8000000999"]["nombre"], "EXTERNO DOS")
+        self.db.tool_technicians.find_one.assert_not_awaited()
+
     async def test_preview_rejects_missing_external(self):
         self.db.tp_workshops.find_one.return_value = None
         action = self.endpoint(self.liquidaciones, "/liquidaciones/preview", "POST")
