@@ -78,7 +78,7 @@ def load_handler(name, db, pdf, email):
         "escape": escape, "_require_resource_edit": permission,
         "_build_assignment_pdf": pdf, "_send_email": email,
         "_num": lambda value: float(value or 0), "EMAIL_FROM_NAME": "Control de Flota",
-        "StreamingResponse": StreamingResponse,
+        "StreamingResponse": StreamingResponse, "TransferIn": object,
     }
     module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
     exec(compile(module, str(Path(__file__)), "exec"), namespace)
