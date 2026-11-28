@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
-import api, { formatApiError, money } from "@/lib/api";
+import { useEffect, useMemo, useState } from "react";
+import api, { formatApiError, money, pdfErrorMessage, savePdfBlob } from "@/lib/api";
 import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { FileBarChart, History } from "lucide-react";
+import { FileBarChart, History, Download } from "lucide-react";
 import { toast } from "sonner";
 
 function ReportContent({ mode }) {
@@ -14,6 +15,7 @@ function ReportContent({ mode }) {
   const [cities, setCities] = useState([]);
   const [technicians, setTechnicians] = useState([]);
   const [rows, setRows] = useState([]);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     api.get("/cities").then((r) => setCities(r.data.cities || []));
@@ -28,6 +30,31 @@ function ReportContent({ mode }) {
     api.get(path, { params }).then((r) => setRows(r.data)).catch((e) => toast.error(formatApiError(e)));
   }, [ciudad, technicianId, mode]);
 
+  const cityTechs = useMemo(() => technicians.filter((t) =>
+    ciudad === "__all__" || String(t.ciudad || "").trim().toUpperCase() === ciudad.trim().toUpperCase()
+  ), [technicians, ciudad]);
+
+  const chooseCity = (value) => {
+    setCiudad(value);
+    setTechnicianId("__all__");
+    setRows([]);
+  };
+
+  const downloadCurrentInventory = async () => {
+    if (mode !== "current" || technicianId === "__all__" || downloading) return;
+    setDownloading(true);
+    try {
+      const response = await api.get(`/tools/reports/current/technician/${encodeURIComponent(technicianId)}/pdf`, { responseType: "blob" });
+      const tech = cityTechs.find((t) => t.id === technicianId);
+      const code = String(tech?.codigo || technicianId).replace(/[^a-zA-Z0-9_-]/g, "_");
+      await savePdfBlob(response.data, `inventario_vigente_${code}.pdf`);
+    } catch (err) {
+      toast.error(`No se pudo descargar el inventario: ${err?.response ? await pdfErrorMessage(err) : (err?.message || "Error desconocido")}`);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const totalValor = rows.reduce((s, r) => s + Number(r.tool_valor || 0), 0);
 
   return (
@@ -36,7 +63,7 @@ function ReportContent({ mode }) {
         <div className="flex flex-wrap items-end gap-4">
           <div className="space-y-1 min-w-[200px]">
             <Label className="text-xs">Ciudad</Label>
-            <Select value={ciudad} onValueChange={setCiudad}>
+            <Select value={ciudad} onValueChange={chooseCity}>
               <SelectTrigger data-testid={`${mode}-ciudad-select`}><SelectValue /></SelectTrigger>
               <SelectContent className="max-h-64">
                 <SelectItem value="__all__">— Todas —</SelectItem>
@@ -51,10 +78,17 @@ function ReportContent({ mode }) {
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent className="max-h-64">
                   <SelectItem value="__all__">— Todos —</SelectItem>
-                  {technicians.map((t) => <SelectItem key={t.id} value={t.id}>{t.codigo} — {t.nombre} {t.apellido}</SelectItem>)}
+                  {cityTechs.map((t) => <SelectItem key={t.id} value={t.id}>{t.codigo} — {t.nombre} {t.apellido}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
+          )}
+          {mode === "current" && (
+            <Button onClick={downloadCurrentInventory} disabled={technicianId === "__all__" || downloading}
+              className="bg-red-600 hover:bg-red-700 text-white gap-2" data-testid="current-technician-inventory-pdf">
+              <Download className="w-4 h-4" />
+              {downloading ? "Generando PDF…" : "Descargar inventario PDF"}
+            </Button>
           )}
           <div className="ml-auto text-right">
             <div className="text-xs uppercase tracking-widest text-neutral-500">Registros</div>
