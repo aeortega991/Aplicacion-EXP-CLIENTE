@@ -210,6 +210,19 @@ def create_tallerpay_router(get_current_user, effective_perms, db=None, put_obje
         counts = {r["_id"]: r["n"] for r in rows_old}
         for r in rows_new:
             counts[r["_id"]] = counts.get(r["_id"], 0) + r["n"]
+        # La matriz actual se vincula por código SAP del prestador externo.
+        tech_rows = await db.tp_technician_tariffs.aggregate([
+            {"$group": {"_id": "$tecnico_codigo", "n": {"$sum": 1}}}
+        ]).to_list(10000)
+        if tech_rows:
+            workshops = await db.tp_workshops.find(
+                {"codigo_sap": {"$in": [r["_id"] for r in tech_rows]}},
+                {"_id": 0, "id": 1, "codigo_sap": 1}).to_list(10000)
+            workshop_ids = {w["codigo_sap"]: w["id"] for w in workshops}
+            for r in tech_rows:
+                wid = workshop_ids.get(r["_id"])
+                if wid:
+                    counts[wid] = counts.get(wid, 0) + r["n"]
         return counts
 
     # ------------------------------------------------------------------ talleres
