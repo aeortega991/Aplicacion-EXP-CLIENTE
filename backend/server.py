@@ -776,6 +776,50 @@ async def list_records(module: str, ciudades: Optional[str] = None, user: dict =
             d["Falta para el próximo Mnnto Prev. (Km)"] = m.get("falta_prox")
     return result
 
+async def _multa_trip_fields(code: str) -> dict:
+    """Los campos vinculados siempre se derivan del viaje real; nunca del navegador."""
+    code = str(code or "").strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Selecciona un código de viaje")
+    trip = await db.rutas.find_one({"Codigo Viaje": code},
+                                   {"_id": 0, "Codigo Viaje": 1, "Placa Vehiculo": 1, "Conductor": 1})
+    if not trip:
+        raise HTTPException(status_code=400, detail="El código de viaje seleccionado no existe")
+    plate = str(trip.get("Placa Vehiculo") or "").strip()
+    driver = str(trip.get("Conductor") or "").strip()
+    if not plate or not driver:
+        raise HTTPException(status_code=400, detail="El viaje no tiene placa o conductor registrado")
+    return {"Nro Viaje": code, "Placa Vehículo": plate, "Conductor": driver}
+
+
+@api.get("/modules/multas/viajes")
+async def multa_trip_options(user: dict = Depends(get_current_user)):
+    """Listado para multas, independiente del permiso de consulta de Viaje salida."""
+    if user.get("role") != "admin":
+        perms = await _effective_perms(user)
+        if not (perms.get("veh_multas", {}).get("view") or perms.get("veh_multas", {}).get("edit")):
+            raise HTTPException(status_code=403, detail="Sin permiso de consulta de multas")
+    trips = await db.rutas.find(
+        {"Codigo Viaje": {"$exists": True, "$ne": ""}},
+        {"_id": 0, "Codigo Viaje": 1, "Placa Vehiculo": 1, "Conductor": 1}
+    ).sort("Codigo Viaje", -1).to_list(50000)
+    cities = await _resolve_cities("rutas", user, None)
+    return await _filter_by_cities("rutas", trips, cities)
+
+
+async def _next_multa_number():
+    """Secuencial atómico incluso con varios usuarios creando multas a la vez."""
+    last = await db.multas.find({}, {"Nro": 1, "_id": 0}).to_list(50000)
+    max_existing = max((int(x.get("Nro")) for x in last
+                        if str(x.get("Nro") or "").isdigit()), default=0)
+    await db.counters.update_one({"_id": "multas_nro"},
+                                 {"$max": {"seq": max_existing}}, upsert=True)
+    counter = await db.counters.find_one_and_update(
+        {"_id": "multas_nro"}, {"$inc": {"seq": 1}},
+        return_document=ReturnDocument.AFTER)
+    return counter["seq"]
+
+
 @api.post("/modules/{module}")
 async def create_record(module: str, payload: RecordIn, user: dict = Depends(get_current_user)):
     col = _validate_module(module)
@@ -787,6 +831,9 @@ async def create_record(module: str, payload: RecordIn, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="Registra los viajes desde Viaje salida")
     if module == "flota":
         await _flota_city(data)
+    if module == "multas":
+        data.update(await _multa_trip_fields(data.get("Nro Viaje")))
+        data["Nro"] = await _next_multa_number()
     # Auto-generate ascending Nro for mantenimiento/flota if not supplied
     if module in ("mantenimiento", "flota") and not data.get("Nro"):
         docs = await db[col].find({}, {"Nro": 1, "_id": 0}).to_list(20000)
@@ -825,6 +872,19 @@ async def update_record(module: str, record_id: str, payload: RecordIn, user: di
             raise HTTPException(status_code=400, detail="Completa este viaje desde Viaje retorno")
     if module == "flota":
         await _flota_city(data)
+    if module == "multas":
+        existing = await db.multas.find_one({"id": record_id}, {"_id": 0,
+            "Nro": 1, "Nro Viaje": 1, "Placa Vehículo": 1, "Conductor": 1})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Multa no encontrada")
+        data["Nro"] = existing.get("Nro")  # Secuencial inmutable.
+        trip_code = str(data.get("Nro Viaje") or existing.get("Nro Viaje") or "").strip()
+        if trip_code.startswith("VJ-"):
+            data.update(await _multa_trip_fields(trip_code))
+        else:
+            # Multas antiguas sin viaje válido: conservar datos, no permitir sobrescribirlos.
+            for key in ("Nro Viaje", "Placa Vehículo", "Conductor"):
+                data[key] = existing.get(key)
     data["_updated_by"] = user["username"]
     data["_updated_at"] = datetime.now(timezone.utc).isoformat()
     res = await db[col].update_one({"id": record_id}, {"$set": data})
