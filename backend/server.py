@@ -776,7 +776,7 @@ async def list_records(module: str, ciudades: Optional[str] = None, user: dict =
             d["Falta para el próximo Mnnto Prev. (Km)"] = m.get("falta_prox")
     return result
 
-async def _multa_trip_fields(code: str) -> dict:
+async def _multa_trip_fields(code: str, user: dict) -> dict:
     """Los campos vinculados siempre se derivan del viaje real; nunca del navegador."""
     code = str(code or "").strip()
     if not code:
@@ -785,6 +785,11 @@ async def _multa_trip_fields(code: str) -> dict:
                                    {"_id": 0, "Codigo Viaje": 1, "Placa Vehiculo": 1, "Conductor": 1})
     if not trip:
         raise HTTPException(status_code=400, detail="El código de viaje seleccionado no existe")
+    cities = await _resolve_cities("rutas", user, None)
+    if cities is not None:
+        allowed = await _filter_by_cities("rutas", [trip], cities)
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Este viaje no corresponde a tu ciudad autorizada")
     plate = str(trip.get("Placa Vehiculo") or "").strip()
     driver = str(trip.get("Conductor") or "").strip()
     if not plate or not driver:
@@ -832,7 +837,7 @@ async def create_record(module: str, payload: RecordIn, user: dict = Depends(get
     if module == "flota":
         await _flota_city(data)
     if module == "multas":
-        data.update(await _multa_trip_fields(data.get("Nro Viaje")))
+        data.update(await _multa_trip_fields(data.get("Nro Viaje"), user))
         data["Nro"] = await _next_multa_number()
     # Auto-generate ascending Nro for mantenimiento/flota if not supplied
     if module in ("mantenimiento", "flota") and not data.get("Nro"):
@@ -880,7 +885,7 @@ async def update_record(module: str, record_id: str, payload: RecordIn, user: di
         data["Nro"] = existing.get("Nro")  # Secuencial inmutable.
         trip_code = str(data.get("Nro Viaje") or existing.get("Nro Viaje") or "").strip()
         if trip_code.startswith("VJ-"):
-            data.update(await _multa_trip_fields(trip_code))
+            data.update(await _multa_trip_fields(trip_code, user))
         else:
             # Multas antiguas sin viaje válido: conservar datos, no permitir sobrescribirlos.
             for key in ("Nro Viaje", "Placa Vehículo", "Conductor"):
