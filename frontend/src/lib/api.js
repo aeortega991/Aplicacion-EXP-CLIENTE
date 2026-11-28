@@ -27,3 +27,32 @@ export const money = (n) => {
 export const numberFmt = (n) => new Intl.NumberFormat("es-EC").format(Number(n || 0));
 
 export default api;
+
+/** Descarga y validación compartida de actas PDF. */
+export const pdfErrorMessage = async (err) => {
+  const body = err?.response?.data;
+  if (body instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await body.text());
+      if (typeof parsed?.detail === "string") return parsed.detail;
+    } catch (_) { /* Respuesta no JSON */ }
+  }
+  return formatApiError(err);
+};
+
+export const savePdfBlob = async (data, filename) => {
+  if (!(data instanceof Blob) || !(await data.slice(0, 5).text()).startsWith("%PDF-")) {
+    throw new Error("El servidor no devolvió un archivo PDF válido");
+  }
+  const url = window.URL.createObjectURL(data);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+  }
+};
