@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import api, { formatApiError, money } from "@/lib/api";
+import api, { formatApiError, money, pdfErrorMessage, savePdfBlob } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -78,14 +78,7 @@ export default function TraspasosPage() {
 
   const downloadPdf = async (batchId) => {
     const pdf = await api.get(`/tools/transfers/${batchId}/pdf`, { responseType: "blob" });
-    const url = window.URL.createObjectURL(new Blob([pdf.data], { type: "application/pdf" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `traspaso_${batchId.slice(0, 8)}.pdf`);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+    await savePdfBlob(pdf.data, `traspaso_${batchId.slice(0, 8)}.pdf`);
   };
 
   const submit = async (e) => {
@@ -122,7 +115,7 @@ export default function TraspasosPage() {
     try {
       await downloadPdf(confirmed.batch_id);
     } catch (err) {
-      toast.warning("Traspaso confirmado. No fue posible descargar el acta PDF; puedes recuperarla en Traspasos recientes.");
+      toast.warning(`Traspaso confirmado. No se descargó el acta: ${err?.response ? await pdfErrorMessage(err) : (err?.message || "error desconocido")}. Reintenta en Traspasos recientes.`);
     }
     try {
       await loadAll();
@@ -140,7 +133,7 @@ export default function TraspasosPage() {
   const downloadTransferPdf = async (batch_id) => {
     try {
       await downloadPdf(batch_id);
-    } catch { toast.error("PDF no disponible"); }
+    } catch (err) { toast.error(`No se pudo descargar el PDF: ${err?.response ? await pdfErrorMessage(err) : (err?.message || "error desconocido")}`); }
   };
 
   return (
