@@ -16,6 +16,8 @@ jobs:
           python-version: "3.11"
       - name: Instalar dependencias mínimas de pruebas
         run: python -m pip install 'fastapi>=0.110,<1' 'pydantic>=2,<3' pymongo 'python-multipart>=0.0.9' 'openpyxl>=3.1'
+      - name: Compilar sintaxis del backend principal
+        run: python -m py_compile backend/server.py backend/trips.py
       - name: Probar catálogos ACT y permisos
         run: |
           cd backend
