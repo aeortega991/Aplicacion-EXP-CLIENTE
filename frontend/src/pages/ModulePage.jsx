@@ -96,7 +96,7 @@ export default function ModulePage({ moduleKey }) {
     const sources = [...new Set(mod.fields.filter((f) => f.dynamicSource).map((f) => f.dynamicSource))];
     sources.forEach(async (src) => {
       try {
-        const { data } = await api.get(src === "ciudades" ? "/cities" : `/modules/${src}`);
+        const { data } = await api.get(src === "ciudades" ? "/cities" : src === "multas_viajes" ? "/modules/multas/viajes" : `/modules/${src}`);
         setDynamicOptions((s) => ({ ...s, [src]: src === "ciudades" ? (data.cities || []).map((n) => ({ nombre: n })) : data }));
       } catch {}
     });
@@ -416,10 +416,20 @@ export default function ModulePage({ moduleKey }) {
                     <Input id={f.key} value={value ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : isAuto ? (
                     <Input id={f.key} value={(moduleKey === "flota" && f.key === "Nro") ? fmtFlotaId(formData[f.key]) : (formData[f.key] ?? "")} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
+                  ) : f.readOnly ? (
+                    <Input id={f.key} value={formData[f.key] ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : f.type === "select" ? (
                     <Select
                       value={formData[f.key] ? String(formData[f.key]) : ""}
-                      onValueChange={(v) => setFormData((s) => ({ ...s, [f.key]: v }))}
+                      onValueChange={(v) => setFormData((s) => {
+                        if (moduleKey === "multas" && f.key === "Nro Viaje") {
+                          const trip = (dynamicOptions.multas_viajes || []).find(t => t["Codigo Viaje"] === v);
+                          return { ...s, "Nro Viaje": v,
+                            "Placa Vehículo": trip?.["Placa Vehiculo"] || "",
+                            "Conductor": trip?.Conductor || "" };
+                        }
+                        return { ...s, [f.key]: v };
+                      })}
                     >
                       <SelectTrigger id={f.key} data-testid={`${moduleKey}-field-${f.key}`}>
                         <SelectValue placeholder="Seleccionar…" />
