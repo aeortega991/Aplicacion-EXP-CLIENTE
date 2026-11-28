@@ -257,15 +257,15 @@ def create_liquidaciones_router(db, current_user, effective_perms):
         code = clean(payload.tecnico_codigo)
         if not code:
             raise HTTPException(400, "Debe seleccionar un técnico")
-        technician = await db.tool_technicians.find_one({"codigo": code}, {"_id": 0})
+        technician = await db.tp_workshops.find_one({"codigo_sap": code, "activo": True}, {"_id": 0})
         if not technician:
-            raise HTTPException(400, "El técnico seleccionado no existe en el catálogo")
+            raise HTTPException(400, "El prestador externo seleccionado no existe o está inactivo en Talleres tercerizados")
         tickets = await db.tp_sap_tickets.find(
             {"periodo_solucion": payload.periodo, "tecnico_codigo": code},
             {"_id": 0}).to_list(50000)
         if not tickets:
             raise HTTPException(400, "Sin tickets SAP para el técnico y período")
-        # No asociar técnicos con talleres en una colección permanente.
+        # El código SAP del prestador externo identifica su tarifario y los tickets SAP.
         codes = list({product_code(t.get("producto_codigo")) for t in tickets if t.get("producto_codigo")})
         acts = list({clean(t.get("codigo_act")).upper() for t in tickets if t.get("codigo_act")})
         product_list = await db.tp_product_lines.find({"codigo_sap": {"$in": codes}}, {"_id": 0}).to_list(10000)
@@ -295,16 +295,16 @@ def create_liquidaciones_router(db, current_user, effective_perms):
         ]
         docs = await db.tp_sap_tickets.aggregate(pipeline).to_list(10000)
         sap_counts = {clean(x["_id"]): x for x in docs}
-        # El selector muestra técnicos creados en el sistema que tienen tickets SAP en el mes.
-        catalog = await db.tool_technicians.find(
-            {"codigo": {"$in": list(sap_counts)}}, {"_id": 0}).to_list(5000)
+        # Mostrar solo prestadores externos registrados y activos, nunca técnicos internos.
+        catalog = await db.tp_workshops.find(
+            {"codigo_sap": {"$in": list(sap_counts)}, "activo": True}, {"_id": 0}).to_list(5000)
         items = []
         for tech in catalog:
-            key = clean(tech.get("codigo"))
+            key = clean(tech.get("codigo_sap"))
             source = sap_counts.get(key)
             if source:
                 items.append({"codigo": key,
-                              "nombre": " ".join(x for x in [clean(tech.get("nombre")), clean(tech.get("apellido"))] if x) or source["nombre"],
+                              "nombre": clean(tech.get("nombre")) or source["nombre"],
                               "tickets": source["tickets"]})
         return {"items": sorted(items, key=lambda x: x["nombre"])}
 
@@ -316,7 +316,7 @@ def create_liquidaciones_router(db, current_user, effective_perms):
     @router.put("/liquidaciones/especiales")
     async def save_special(payload: SpecialIn, user: dict = Depends(current_user)):
         await guard(user, edit=True)
-        technician = await db.tool_technicians.find_one({"codigo": clean(payload.tecnico_codigo)}, {"_id": 0})
+        technician = await db.tp_workshops.find_one({"codigo_sap": clean(payload.tecnico_codigo), "activo": True}, {"_id": 0})
         if not technician or not await db.tp_lines.find_one({"codigo": payload.linea, "activo": True}):
             raise HTTPException(400, "Técnico o línea no válidos")
         category = clean(payload.categoria_resolucion).upper()
@@ -351,8 +351,8 @@ def create_liquidaciones_router(db, current_user, effective_perms):
         if used:
             raise HTTPException(409, "Tickets ya incluidos en otra liquidación")
         now = now_iso()
-        doc = {"id": str(uuid.uuid4()), "tecnico_codigo": clean(technician["codigo"]),
-               "tecnico_nombre": " ".join(filter(None, [technician.get("nombre"), technician.get("apellido")])),
+        doc = {"id": str(uuid.uuid4()), "tecnico_codigo": clean(technician["codigo_sap"]),
+               "tecnico_nombre": clean(technician.get("nombre")),
                "periodo": payload.periodo,
                "tickets": lines, "totales": summarize(lines),
                "estado": "BORRADOR", "estado_aprobacion": "EN_ESPERA", "version": 1, "created_at": now, "updated_at": now,
