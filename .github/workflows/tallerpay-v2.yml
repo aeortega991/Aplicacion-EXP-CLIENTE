@@ -28,6 +28,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_tallerpay_payment_rules.py' -v
           python -m unittest discover -s tests -p 'test_tallerpay_liquidaciones.py' -v
           python -m unittest discover -s tests -p 'test_tallerpay_dashboard.py' -v
+          python -m unittest discover -s tests -p 'test_tools_transfers_regression.py' -v
   frontend-build:
     runs-on: ubuntu-latest
     steps:
