@@ -407,7 +407,7 @@ export default function ModulePage({ moduleKey }) {
           <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {mod.fields.map((f) => {
               // Hide fields with autoGenerate (backend generates on create). Show as read-only on edit.
-              if (f.autoGenerate && !editing && !["multas", "impuestos", "seguros"].includes(moduleKey)) return null;
+              if (f.autoGenerate && !editing && !["multas", "impuestos", "seguros", "talleres"].includes(moduleKey)) return null;
               const value = f.derived ? derivedData[f.key] : formData[f.key];
               const isDerived = !!f.derived;
               const isAuto = !!f.autoGenerate;
@@ -419,7 +419,7 @@ export default function ModulePage({ moduleKey }) {
                   {isDerived ? (
                     <Input id={f.key} value={value ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : isAuto ? (
-                    <Input id={f.key} value={(["multas", "impuestos", "seguros"].includes(moduleKey) && !editing) ? "Automático al guardar" : (moduleKey === "flota" && f.key === "Nro") ? fmtFlotaId(formData[f.key]) : (formData[f.key] ?? "")} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
+                    <Input id={f.key} value={(["multas", "impuestos", "seguros", "talleres"].includes(moduleKey) && !editing) ? "Automático al guardar" : (moduleKey === "flota" && f.key === "Nro") ? fmtFlotaId(formData[f.key]) : (formData[f.key] ?? "")} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : f.readOnly ? (
                     <Input id={f.key} value={formData[f.key] ?? ""} readOnly className="bg-neutral-100 font-mono" data-testid={`${moduleKey}-field-${f.key}`} />
                   ) : f.type === "select" ? (
