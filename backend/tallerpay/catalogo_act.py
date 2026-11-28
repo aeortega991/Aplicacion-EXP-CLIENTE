@@ -298,9 +298,9 @@ def create_catalogo_act_router(db, get_current_user, effective_perms):
     async def save_matrix(payload: MatrixIn, user: dict = Depends(get_current_user)):
         await guard(user, "tp_tarifarios", True)
         key = clean(payload.tecnico_codigo)
-        technician = await db.tool_technicians.find_one({"codigo": key}, {"_id": 0})
+        technician = await db.tp_workshops.find_one({"codigo_sap": key, "activo": True}, {"_id": 0})
         if not technician:
-            raise HTTPException(404, "Técnico no registrado")
+            raise HTTPException(404, "Prestador externo no registrado o inactivo")
         if not await db.tp_lines.find_one({"codigo": payload.linea, "activo": True}):
             raise HTTPException(400, "Línea no registrada o inactiva")
         if payload.nivel not in LEVELS:
@@ -337,7 +337,7 @@ def create_catalogo_act_router(db, get_current_user, effective_perms):
     async def save_km_rate(payload: KilometerRateIn, user: dict = Depends(get_current_user)):
         await guard(user, "tp_tarifarios", True)
         key = clean(payload.tecnico_codigo)
-        if not await db.tool_technicians.find_one({"codigo": key}, {"_id": 0}):
+        if not await db.tp_workshops.find_one({"codigo_sap": key, "activo": True}, {"_id": 0}):
             raise HTTPException(404, "Técnico no registrado")
         try:
             valor = money_number(payload.valor_km)
