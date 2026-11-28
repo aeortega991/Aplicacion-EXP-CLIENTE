@@ -3710,7 +3710,7 @@ def _build_inventory_pdf(warehouse: dict, tools_at_wh: list, generated_by: str) 
     story = []
     story.append(Paragraph(f"Inventario de Bodega — {escape(str(warehouse.get('ciudad') or '-'))}", styles["Hred"]))
     story.append(Paragraph(
-        f"Bodega: <b>{escape(str(warehouse.get('nombre','')))}</b> · Fecha: {datetime.now().strftime('%Y-%m-%d %H:%M')} · Generado por: {escape(str(generated_by or "Sistema"))}",
+        f"Bodega: <b>{escape(str(warehouse.get('nombre','')))}</b> · Fecha: {datetime.now().strftime('%Y-%m-%d %H:%M')} · Generado por: {escape(str(generated_by or 'Sistema'))}",
         styles["Small"],
     ))
     story.append(Spacer(1, 12))
