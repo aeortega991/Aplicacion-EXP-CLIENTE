@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import api, { formatApiError } from "@/lib/api";
@@ -12,6 +13,7 @@ const LEVELS = [{value:"SL",label:"Leve (SL)"},{value:"SM",label:"Moderado (SM)"
 
 export default function TarifarioMatrizPage() {
   const { can } = useAuth();
+  const [params] = useSearchParams();
   const canEdit = can("tp_tarifarios", "edit");
   const [technicians, setTechnicians] = useState([]);
   const [codigo, setCodigo] = useState("");
@@ -27,9 +29,12 @@ export default function TarifarioMatrizPage() {
   const reload = useCallback(async()=>{
     try {
       const [a,b]=await Promise.all([api.get("/tallerpay/talleres",{params:{estado:"activos"}}),api.get("/tallerpay/catalogo/lineas")]);
-      setTechnicians((a.data.items||[]).map(w=>({...w,codigo:w.codigo_sap})));setLines(b.data.items.filter(x=>x.activo));
+      const external = (a.data.items||[]).map(w=>({...w,codigo:w.codigo_sap}));
+      setTechnicians(external);setLines(b.data.items.filter(x=>x.activo));
+      const selectedCode = params.get("codigo_sap");
+      if (selectedCode && external.some(w=>w.codigo_sap===selectedCode)) setCodigo(selectedCode);
     } catch(e) { toast.error(formatApiError(e)); }
-  },[]);
+  },[params]);
   useEffect(()=>{reload()},[reload]);
 
   const loadMatrix = useCallback(async()=>{
