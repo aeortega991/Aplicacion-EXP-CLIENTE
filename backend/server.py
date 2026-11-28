@@ -892,6 +892,8 @@ async def _validate_insurance_fields(data: dict, user: dict) -> dict:
     if allowed is not None and city not in allowed:
         raise HTTPException(403, "El vehículo no corresponde a tu ciudad autorizada")
     due = str(data.get("Fecha de Vencimiento") or "").strip()
+    if not due:
+        raise HTTPException(400, "La fecha de vencimiento del seguro es obligatoria")
     if due:
         try:
             if datetime.strptime(due, "%Y-%m-%d").strftime("%Y-%m-%d") != due:
