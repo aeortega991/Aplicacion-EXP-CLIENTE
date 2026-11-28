@@ -26,8 +26,8 @@ export default function TarifarioMatrizPage() {
 
   const reload = useCallback(async()=>{
     try {
-      const [a,b]=await Promise.all([api.get("/tools/technicians"),api.get("/tallerpay/catalogo/lineas")]);
-      setTechnicians(a.data||[]);setLines(b.data.items.filter(x=>x.activo));
+      const [a,b]=await Promise.all([api.get("/tallerpay/talleres",{params:{estado:"activos"}}),api.get("/tallerpay/catalogo/lineas")]);
+      setTechnicians((a.data.items||[]).map(w=>({...w,codigo:w.codigo_sap})));setLines(b.data.items.filter(x=>x.activo));
     } catch(e) { toast.error(formatApiError(e)); }
   },[]);
   useEffect(()=>{reload()},[reload]);
@@ -61,7 +61,7 @@ export default function TarifarioMatrizPage() {
     setBusy(true);
     try {
       await api.put("/tallerpay/matriz-tarifaria",{tecnico_codigo:codigo,linea,nivel,valor});
-      await loadMatrix();toast.success("Tarifa vinculada al técnico");
+      await loadMatrix();toast.success("Tarifa vinculada al prestador externo");
     } catch(e){toast.error(formatApiError(e))}
     finally {setBusy(false)}
   };
@@ -72,7 +72,7 @@ export default function TarifarioMatrizPage() {
     try {
       await api.put("/tallerpay/tarifa-kilometraje",{tecnico_codigo:codigo,valor_km:kmRate});
       await loadMatrix();
-      toast.success("Tarifa por kilómetro guardada para este técnico");
+      toast.success("Tarifa por kilómetro guardada para este prestador externo");
     } catch(e){toast.error(formatApiError(e))}
     finally{setBusy(false)}
   };
@@ -80,16 +80,16 @@ export default function TarifarioMatrizPage() {
   return <div className="p-4 sm:p-8 space-y-6" data-testid="tallerpay-matriz">
     <div><p className="text-xs uppercase tracking-widest text-neutral-500">Pago a talleres</p>
       <h1 className="text-3xl font-bold">Tarifarios por técnico</h1>
-      <p className="text-sm text-neutral-500">Cada tarifa pertenece directamente al técnico seleccionado. La liquidación utiliza sus tarifas, sin relacionarlo con un taller.</p>
+      <p className="text-sm text-neutral-500">Los tarifarios corresponden exclusivamente a prestadores externos registrados en Talleres tercerizados. No se utilizan técnicos internos de la organización.</p>
     </div>
     <section className="border rounded-lg bg-white p-4 space-y-3">
-      <h2 className="font-semibold">Seleccionar técnico del sistema</h2>
+      <h2 className="font-semibold">Seleccionar técnico externo de Talleres tercerizados</h2>
       <Select value={codigo||undefined} onValueChange={setCodigo}>
-        <SelectTrigger className="max-w-lg"><SelectValue placeholder="Seleccione un técnico"/></SelectTrigger>
+        <SelectTrigger className="max-w-lg"><SelectValue placeholder="Seleccione un prestador externo"/></SelectTrigger>
         <SelectContent>{technicians.map(t=><SelectItem value={t.codigo} key={t.id||t.codigo}>
-          {t.codigo} · {t.nombre} {t.apellido||""}</SelectItem>)}</SelectContent>
+          {t.codigo_sap} · {t.nombre}</SelectItem>)}</SelectContent>
       </Select>
-      {selected&&<p className="text-sm text-neutral-500">Código SAP: {selected.codigo} · {selected.nombre} {selected.apellido||""}</p>}
+      {selected&&<p className="text-sm text-neutral-500">Código SAP: {selected.codigo_sap} · {selected.nombre}</p>}
     </section>
     <section className="border rounded-lg bg-white p-4 space-y-3">
       <h2 className="font-semibold">Líneas de producto</h2>
@@ -111,7 +111,7 @@ export default function TarifarioMatrizPage() {
       <p className="text-xs text-neutral-500">{savedKmRate!==null?"Tarifa guardada: USD "+savedKmRate+"/km":"Este técnico aún no tiene tarifa de kilometraje configurada."}</p>
     </section>}
     {selected&&<section className="border rounded-lg bg-white p-4 space-y-3">
-      <h2 className="font-semibold">Matriz de tarifas — {selected.nombre} {selected.apellido||""}</h2>
+      <h2 className="font-semibold">Matriz de tarifas — {selected.nombre}</h2>
       <p className="text-sm text-neutral-500">Los valores son finales, con IVA incluido cuando corresponda. SB/SL → Leve; SM → Moderado; SG/SE → Grave.</p>
       <div className="overflow-auto"><table className="w-full border-collapse text-sm">
         <thead><tr className="bg-neutral-50 border-b"><th className="p-3 text-left">Línea</th>{LEVELS.map(x=><th key={x.value} className="p-3 text-left">{x.label}</th>)}</tr></thead>
