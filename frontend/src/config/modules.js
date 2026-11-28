@@ -55,7 +55,7 @@ export const MODULES = [
       { key: "Año Impuesto", label: "Año", type: "number" },
       { key: "Impuesto ($)", label: "Impuesto ($)", type: "number" },
       { key: "Fecha de pago", label: "Fecha de Pago", type: "date" },
-      { key: "Fecha caducidad", label: "Fecha caducidad", type: "date" },
+      { key: "Fecha caducidad", label: "Fecha caducidad", type: "date", required: true },
       { key: "Ciudad", label: "Ciudad", type: "select", required: true, dynamicSource: "ciudades", sourceKey: "nombre" },
       { key: "Responsable", label: "Responsable (líder)", type: "select", required: true, dynamicSource: "lideres", sourceKey: "nombre" },
     ],
