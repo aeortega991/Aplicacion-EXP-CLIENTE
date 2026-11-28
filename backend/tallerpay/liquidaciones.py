@@ -50,6 +50,8 @@ def summarize(items):
             "mano_obra": str(sum((usd(x.get("mano_obra", "0")) for x in subset), Decimal("0")).quantize(Q)),
             "kilometraje": str(sum((usd(x.get("valor_km", "0")) for x in subset), Decimal("0")).quantize(Q)),
             "total": str(sum((usd(x.get("total", "0")) for x in subset), Decimal("0")).quantize(Q)),
+            "ahorro_estimado": str(sum((usd(x.get("ahorro_estimado", "0")) for x in subset), Decimal("0")).quantize(Q)) if group == "CS_NoPago" else "0.00",
+            "tickets_sin_estimacion": sum(1 for x in subset if x.get("ahorro_estimado") is None) if group == "CS_NoPago" else 0,
         }
     return totals
 
@@ -100,7 +102,21 @@ def create_line(ticket, technician, products, act, tariffs, specials, promos, km
     result["km"] = None
     result["precio_origen"] = None
     result["errores"] = []
+    # Precio de referencia del trabajo NO pagado: tarifa contractual aplicable.
+    # No se atribuye kilometraje hipotético porque no se solicita en CS_NoPago.
+    # Si faltan producto, ACT o tarifa, el ahorro queda SIN ESTIMAR, nunca cero ficticio.
+    result["ahorro_estimado"] = "0.00"
     if result["clasificacion"] == "CS_NoPago":
+        special = specials.get((result["linea"], normalizar_instalacion(effective_resolution)))
+        standard = tariffs.get((result["linea"], result["nivel"]))
+        reference = special if special else standard
+        if reference and result["linea"]:
+            try:
+                result["ahorro_estimado"] = str(usd(reference["valor"]))
+            except (ValueError, KeyError):
+                result["ahorro_estimado"] = None
+        else:
+            result["ahorro_estimado"] = None
         return result
 
     if result["clasificacion"] == "PENDIENTE":
