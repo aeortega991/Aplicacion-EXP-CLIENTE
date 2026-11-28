@@ -30,6 +30,7 @@ const fmtCell = (val, key) => {
   if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}/.test(val)) {
     try { return new Date(val).toLocaleDateString("es-EC"); } catch { return val; }
   }
+  if (/^Año(?:\s|$)/i.test(key) && !isNaN(Number(val))) return String(val);
   if (/\$|Importe|Costo|Impuesto|Debe|Pagado|Total Combustible|Gasto/i.test(key) && !isNaN(Number(val))) {
     return money(val);
   }
