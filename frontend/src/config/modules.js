@@ -66,14 +66,14 @@ export const MODULES = [
     label: "Talleres",
     icon: "Wrench",
     fields: [
-      { key: "Nro", label: "Nro", type: "number" },
+      { key: "Nro", label: "Nro (auto)", type: "number", autoGenerate: true },
       { key: "Nombre del Taller", label: "Nombre del Taller", type: "text", required: true },
-      { key: "Dirección", label: "Dirección", type: "text" },
+      { key: "Ciudad", label: "Ciudad", type: "select", required: true, dynamicSource: "ciudades", sourceKey: "nombre" },
       { key: "Teléfono/Celular", label: "Teléfono", type: "text" },
       { key: "Correo", label: "Correo", type: "text" },
       { key: "Contacto Principal", label: "Contacto Principal", type: "text" },
     ],
-    listColumns: ["Nombre del Taller", "Dirección", "Teléfono/Celular", "Correo", "Contacto Principal"],
+    listColumns: ["Nro", "Nombre del Taller", "Ciudad", "Teléfono/Celular", "Correo", "Contacto Principal"],
   },
   {
     key: "rutas",
