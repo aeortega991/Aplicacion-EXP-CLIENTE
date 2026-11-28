@@ -1306,16 +1306,36 @@ async def get_alerts(dias: int = 30, user: dict = Depends(get_current_user)):
             })
 
     impuestos = await db.impuestos.find({}, {"_id": 0}).to_list(5000)
+    today_ec = datetime.now(timezone(timedelta(hours=-5))).date()
+    visible_cities = await _resolve_cities("impuestos", user, None)
     for i in impuestos:
-        if not i.get("Fecha de pago"):
+        ciudad_impuesto = _norm(i.get("Ciudad"))
+        if visible_cities is not None and ciudad_impuesto not in visible_cities:
+            continue
+        due = str(i.get("Fecha caducidad") or "").strip()
+        date_due = None
+        try:
+            date_due = datetime.strptime(due, "%Y-%m-%d").date() if due else None
+        except ValueError:
+            pass  # Fechas históricas mal formadas: no inventar vencimientos.
+        days_left = (date_due - today_ec).days if date_due else None
+        # Un vencimiento se alerta aun si ya figura un pago anterior: puede requerir renovación.
+        if days_left is not None and days_left <= dias:
             alerts.append({
                 "tipo": "Impuesto",
                 "modulo": "impuestos",
                 "placa": i.get("Placa Vehiculo"),
+                "descripcion": f"{i.get('Tipo Impuesto','')} — caduca {due} · {ciudad_impuesto}",
+                "fecha_vencimiento": due,
+                "dias_restantes": days_left,
+                "severity": "vencido" if days_left < 0 else ("critico" if days_left <= 7 else "advertencia"),
+            })
+        elif not date_due and not i.get("Fecha de pago"):
+            alerts.append({
+                "tipo": "Impuesto", "modulo": "impuestos",
+                "placa": i.get("Placa Vehiculo"),
                 "descripcion": f"{i.get('Tipo Impuesto','')} {i.get('Año Impuesto','')} sin pago",
-                "fecha_vencimiento": None,
-                "dias_restantes": None,
-                "severity": "critico",
+                "fecha_vencimiento": None, "dias_restantes": None, "severity": "critico",
             })
 
     # Sort: severity (vencido > critico > advertencia), then by dias_restantes asc
@@ -4787,6 +4807,101 @@ async def health_ready():
         )
 
 WEBHOOK_CRON_SECRET = os.environ.get("WEBHOOK_CRON_SECRET", "")
+
+async def _tax_due_recipients(city: str) -> list:
+    """Líderes de la ciudad y coordinadores de esa ciudad o su región."""
+    region = await region_of_city(db, city)
+    users = await db.users.find({"role": {"$in": ["lider", "coordinador"]}},
+                                {"_id": 0, "id": 1, "name": 1, "email": 1,
+                                 "role": 1, "ciudad": 1, "region": 1}).to_list(10000)
+    selected = {}
+    for u in users:
+        same_city = _norm(u.get("ciudad")) == city
+        same_region = bool(region and _norm(u.get("region")) == _norm(region))
+        if u.get("role") == "lider" and not same_city:
+            continue
+        if u.get("role") == "coordinador" and not (same_city or same_region):
+            continue
+        email = str(u.get("email") or "").strip().lower()
+        if email:
+            selected[email] = u
+    return list(selected.items())
+
+
+async def _send_tax_due_notices():
+    """Procesamiento cron idempotente: un correo por destinatario, impuesto y caducidad."""
+    if not EMAIL_KEY:
+        raise HTTPException(503, "Servicio de correo no configurado")
+    await db.tax_due_notices.create_index("created_at")
+    today = datetime.now(timezone(timedelta(hours=-5))).date()
+    from_date = today.isoformat()
+    until = (today + timedelta(days=7)).isoformat()
+    taxes = await db.impuestos.find(
+        {"Fecha caducidad": {"$gte": from_date, "$lte": until}},
+        {"_id": 0}).to_list(10000)
+    sent, skipped, failed = 0, 0, 0
+    for tax in taxes:
+        city = _norm(tax.get("Ciudad"))
+        due = str(tax.get("Fecha caducidad") or "")
+        if not city or not due or not tax.get("id"):
+            skipped += 1
+            continue
+        # El correo se enviará a T-7 (o luego, si el proceso no funcionó a T-7).
+        for email, recipient in await _tax_due_recipients(city):
+            key = f"{tax['id']}|{due}|{email}"
+            existing = await db.tax_due_notices.find_one({"_id": key})
+            if existing and existing.get("status") == "sent":
+                skipped += 1
+                continue
+            if not existing:
+                try:
+                    await db.tax_due_notices.insert_one(
+                        {"_id": key, "tax_id": tax["id"], "fecha_caducidad": due,
+                         "email": email, "status": "pending",
+                         "created_at": datetime.now(timezone.utc).isoformat()})
+                except DuplicateKeyError:
+                    skipped += 1
+                    continue
+            placa = escape(str(tax.get("Placa Vehiculo") or "—"))
+            tipo = escape(str(tax.get("Tipo Impuesto") or "Impuesto vehicular"))
+            ciudad = escape(city)
+            fecha = escape(due)
+            name = escape(str(recipient.get("name") or "Responsable"))
+            subject = f"Alerta de caducidad de impuesto — {tax.get('Placa Vehiculo')}"
+            html = (
+                '<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto">'
+                '<h2 style="color:#0033a0">Impuesto próximo a caducar</h2>'
+                f'<p>Hola {name},</p>'
+                f'<p>El impuesto <b>{tipo}</b> del vehículo <b>{placa}</b> '
+                f'en <b>{ciudad}</b> caduca el <b>{fecha}</b>.</p>'
+                '<p>Por favor coordina la renovación antes del vencimiento.</p>'
+                '</div>'
+            )
+            try:
+                await _send_email(email, subject, html)
+                await db.tax_due_notices.update_one({"_id": key}, {"$set": {
+                    "status": "sent", "sent_at": datetime.now(timezone.utc).isoformat()}})
+                sent += 1
+            except Exception as exc:
+                logging.warning("Error enviando alerta impuesto %s: %s", key, exc)
+                await db.tax_due_notices.update_one({"_id": key},
+                    {"$set": {"status": "failed", "error": str(exc)[:300]}})
+                failed += 1
+    return {"enviados": sent, "omitidos": skipped, "fallidos": failed,
+            "rango": [from_date, until]}
+
+
+@api.post("/cron/impuestos-vencimiento")
+async def cron_tax_due(authorization: Optional[str] = Header(None)):
+    """Ejecutar 1 vez al día desde un scheduler externo con WEBHOOK_CRON_SECRET."""
+    import hmac
+    token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(401, "No autorizado")
+    return await _send_tax_due_notices()
+
+
+
 
 
 async def _send_route_reminders():
