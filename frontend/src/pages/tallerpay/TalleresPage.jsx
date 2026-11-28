@@ -180,7 +180,7 @@ export default function TalleresPage() {
                 </TableCell>
                 <TableCell className="text-right whitespace-nowrap">
                   {can("tp_tarifarios") && (
-                    <Button variant="ghost" size="sm" title="Ver tarifario" onClick={() => navigate(`/pago-talleres/tarifarios?taller=${w.id}`)} data-testid={`ws-tarifas-${w.codigo_sap}`}><Tags className="w-4 h-4" /></Button>
+                    <Button variant="ghost" size="sm" title="Ver tarifario" onClick={() => navigate(`/pago-talleres/tarifarios?codigo_sap=${encodeURIComponent(w.codigo_sap)}`)} data-testid={`ws-tarifas-${w.codigo_sap}`}><Tags className="w-4 h-4" /></Button>
                   )}
                   {canEdit && (
                     <>
