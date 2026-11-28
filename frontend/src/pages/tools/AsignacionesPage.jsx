@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import api, { formatApiError, money } from "@/lib/api";
+import api, { formatApiError, money, pdfErrorMessage, savePdfBlob } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -12,17 +12,6 @@ import { ClipboardCheck, RotateCcw, Mail, Download, Search } from "lucide-react"
 import { Input } from "@/components/ui/input";
 
 const norm = (v) => String(v || "").trim().toUpperCase();
-
-const saveBlob = (data, filename) => {
-  const url = window.URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.setAttribute("download", filename);
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.URL.revokeObjectURL(url);
-};
 
 export default function AsignacionesPage() {
   const { can } = useAuth();
@@ -95,9 +84,13 @@ export default function AsignacionesPage() {
     if (!batch_id) return;
     try {
       const pdf = await api.get(`/tools/assignments/batch/${batch_id}/pdf`, { responseType: "blob" });
-      saveBlob(pdf.data, `${name || `acta_${batch_id.slice(0, 8)}`}.pdf`);
+      await savePdfBlob(pdf.data, `${name || `acta_${batch_id.slice(0, 8)}`}.pdf`);
       return true;
-    } catch { toast.error("No se pudo descargar el acta. Puedes reintentar desde la tabla de asignaciones."); return false; }
+    } catch (err) {
+      const detail = err?.response ? await pdfErrorMessage(err) : err?.message;
+      toast.error(`No se pudo descargar el acta: ${detail || "Error desconocido"}. Reintenta desde las asignaciones vigentes.`);
+      return false;
+    }
   };
 
   const submit = async (e) => {
@@ -112,10 +105,14 @@ export default function AsignacionesPage() {
       const { data } = await api.post("/tools/assignments/batch", {
         destination_type: "technician", technician_id: techId, source_warehouse_id: warehouseId, tool_ids: selectedTools,
       });
-      await downloadPdfFor(data.batch_id, data.codigo);
-      const enviados = data.emails_enviados.length;
-      const omitidos = data.emails_omitidos.length;
-      toast.success(`Asignación ${data.codigo}: ${data.total_herramientas} herramientas · ${enviados} correo(s)${omitidos ? ` · ${omitidos} omitido(s)` : ""}`);
+      const pdfDownloaded = await downloadPdfFor(data.batch_id, data.codigo);
+      const enviados = data.emails_enviados?.length || 0;
+      const omitidos = data.emails_omitidos?.length || 0;
+      if (pdfDownloaded) {
+        toast.success(`Asignación ${data.codigo}: ${data.total_herramientas} herramientas · ${enviados} correo(s)${omitidos ? ` · ${omitidos} omitido(s)` : ""}`);
+      } else {
+        toast.warning(`Asignación ${data.codigo} registrada correctamente. El acta PDF queda pendiente de descarga.`);
+      }
       setSelectedTools([]); setTechId("");
       loadWhTools(warehouseId);
       load();
