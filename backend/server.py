@@ -2987,6 +2987,96 @@ async def report_current(ciudad: Optional[str] = None, technician_id: Optional[s
         enriched = [e for e in enriched if _norm(e.get("ciudad")) == _norm(ciudad)]
     return enriched
 
+def _build_current_technician_inventory_pdf(tech: dict, items: list, generated_by: str) -> bytes:
+    """Reporte de inventario vigente del técnico, sin alterar asignaciones ni crear actas."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.units import inch
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from io import BytesIO
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter, topMargin=0.5*inch,
+                            bottomMargin=0.5*inch, leftMargin=0.6*inch, rightMargin=0.6*inch)
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="InventoryTitle", parent=styles["Heading1"],
+                              textColor=colors.HexColor("#0033A0"), spaceAfter=10))
+    styles.add(ParagraphStyle(name="InventorySmall", parent=styles["Normal"], fontSize=9,
+                              leading=13, spaceAfter=7))
+    name = f"{tech.get('nombre') or ''} {tech.get('apellido') or ''}".strip()
+    meta = [
+        Paragraph("Inventario vigente de herramientas por técnico", styles["InventoryTitle"]),
+        Paragraph(
+            f"<b>Técnico:</b> {escape(name)} · <b>Código:</b> {escape(str(tech.get('codigo') or '-'))} "
+            f"· <b>Ciudad:</b> {escape(str(tech.get('ciudad') or '-'))}", styles["InventorySmall"]
+        ),
+        Paragraph(
+            f"<b>Fecha de emisión:</b> {datetime.now().strftime('%Y-%m-%d %H:%M')} "
+            f"· <b>Generado por:</b> {escape(str(generated_by or 'Sistema'))}", styles["InventorySmall"]
+        ),
+        Spacer(1, 10),
+    ]
+    total = 0.0
+    rows = [["ID", "Marca", "Modelo", "Serie", "F. asignación", "Valor", "Estado"]]
+    for item in items:
+        amount = float(item.get("tool_valor") or 0)
+        total += amount
+        rows.append([
+            str(item.get("tool_code") or "-"),
+            str(item.get("tool_marca") or "-")[:18],
+            str(item.get("tool_modelo") or "-")[:18],
+            str(item.get("tool_serie") or "-")[:18],
+            str(item.get("fecha_asignacion") or "-")[:10],
+            f"${amount:,.2f}",
+            "Vigente",
+        ])
+    rows.append(["", "", "", "", "TOTAL", f"${total:,.2f}", ""])
+    grid = Table(rows, repeatRows=1, colWidths=[0.8*inch, 1.0*inch, 1.0*inch,
+                                               1.1*inch, 1.1*inch, 0.9*inch, 0.9*inch])
+    grid.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#111827")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (-3, -1), (-2, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#E5E7EB")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#F9FAFB")]),
+        ("ALIGN", (-2, 1), (-2, -1), "RIGHT"),
+    ]))
+    meta.append(grid)
+    meta.extend([Spacer(1, 12), Paragraph(
+        f"<b>Total de herramientas vigentes:</b> {len(items)} "
+        f"· <b>Valor total:</b> ${total:,.2f}", styles["InventorySmall"]
+    )])
+    doc.build(meta)
+    pdf_bytes = buf.getvalue()
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("No se generó un PDF válido")
+    return pdf_bytes
+
+
+@api.get("/tools/reports/current/technician/{technician_id}/pdf")
+async def current_technician_inventory_pdf(technician_id: str, user: dict = Depends(get_current_user)):
+    tech = await db.tool_technicians.find_one({"id": technician_id}, {"_id": 0})
+    if not tech:
+        raise HTTPException(status_code=404, detail="Técnico no encontrado")
+    # Fuente única: mismas asignaciones vigentes que el Reporte Actual.
+    items = await report_current(technician_id=technician_id, user=user)
+    creator = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    creator_name = (creator.get("name") if creator else None) or user.get("username") or "Sistema"
+    try:
+        pdf_bytes = _build_current_technician_inventory_pdf(tech, items, creator_name)
+    except Exception:
+        logging.exception("No fue posible generar el inventario vigente del técnico %s", technician_id)
+        raise HTTPException(status_code=503, detail="No se pudo generar el inventario PDF del técnico")
+    from io import BytesIO
+    code = re.sub(r"[^a-zA-Z0-9_-]", "_", str(tech.get("codigo") or technician_id))
+    filename = f"inventario_vigente_{code}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    return StreamingResponse(BytesIO(pdf_bytes), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @api.get("/tools/reports/history")
 async def report_history(ciudad: Optional[str] = None, user: dict = Depends(get_current_user)):
     docs = await db.tool_assignments.find({"destination_type": {"$ne": "warehouse"}}, {"_id": 0}).sort("fecha_asignacion", -1).to_list(20000)
