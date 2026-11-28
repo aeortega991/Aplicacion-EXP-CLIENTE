@@ -2879,7 +2879,7 @@ async def create_assignments_batch(payload: AssignmentBatchIn, user: dict = Depe
         f'<tr><td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("tool_id") or ""))}</td>'
         f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB">{escape(str(t.get("marca") or ""))} {escape(str(t.get("modelo") or ""))}</td>'
         f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("serie") or "-"))}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace;text-align:right">${float(t.get("valor") or 0):,.2f}</td></tr>'
+        f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace;text-align:right">${_num(t.get("valor")):,.2f}</td></tr>'
         for t in tools_docs
     ])
 
@@ -3529,7 +3529,6 @@ async def create_transfer(payload: TransferIn, user: dict = Depends(get_current_
     emails_sent, emails_skipped = [], []
     try:
         # Emails: admin + bodega genérica (WAREHOUSE_EMAIL) and both warehouses' emails if present
-        total = sum(float(t.get("valor") or 0) for t in tools_docs)
         tool_rows_html = "".join([
             f'<tr><td style="padding:6px 8px;border-bottom:1px solid #E5E7EB;font-family:monospace">{escape(str(t.get("tool_id") or ""))}</td>'
             f'<td style="padding:6px 8px;border-bottom:1px solid #E5E7EB">{escape(str(t.get("marca") or ""))} {escape(str(t.get("modelo") or ""))}</td>'
