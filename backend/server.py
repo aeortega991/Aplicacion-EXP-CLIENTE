@@ -917,6 +917,28 @@ async def _next_insurance_number() -> int:
     return counter["seq"]
 
 
+async def _validate_vehicle_workshop_fields(data: dict) -> dict:
+    """Talleres de flota: Ciudad debe existir en el catálogo compartido."""
+    city = _norm(data.get("Ciudad"))
+    if not city or not await db.cities.find_one({"nombre": city}, {"_id": 1}):
+        raise HTTPException(400, "Selecciona una ciudad existente en el menú Ciudades")
+    data["Ciudad"] = city
+    return data
+
+
+async def _next_vehicle_workshop_number() -> int:
+    """Secuencia atómica que comienza después del mayor Nro histórico."""
+    historic = await db.talleres.find({}, {"_id": 0, "Nro": 1}).to_list(50000)
+    highest = max((int(str(d["Nro"])) for d in historic
+                   if str(d.get("Nro") or "").isdigit()), default=0)
+    await db.counters.update_one({"_id": "veh_talleres_nro"},
+                                 {"$max": {"seq": highest}}, upsert=True)
+    counter = await db.counters.find_one_and_update(
+        {"_id": "veh_talleres_nro"}, {"$inc": {"seq": 1}},
+        return_document=ReturnDocument.AFTER)
+    return counter["seq"]
+
+
 @api.post("/modules/{module}")
 async def create_record(module: str, payload: RecordIn, user: dict = Depends(get_current_user)):
     col = _validate_module(module)
@@ -928,6 +950,10 @@ async def create_record(module: str, payload: RecordIn, user: dict = Depends(get
         raise HTTPException(status_code=400, detail="Registra los viajes desde Viaje salida")
     if module == "flota":
         await _flota_city(data)
+    if module == "talleres":
+        data = await _validate_vehicle_workshop_fields(data)
+        data["Nro"] = await _next_vehicle_workshop_number()
+        data.pop("Dirección", None)
     if module == "seguros":
         data = await _validate_insurance_fields(data, user)
         data["Nro"] = await _next_insurance_number()
@@ -975,6 +1001,13 @@ async def update_record(module: str, record_id: str, payload: RecordIn, user: di
             raise HTTPException(status_code=400, detail="Completa este viaje desde Viaje retorno")
     if module == "flota":
         await _flota_city(data)
+    if module == "talleres":
+        original_workshop = await db.talleres.find_one({"id": record_id}, {"_id": 0})
+        if not original_workshop:
+            raise HTTPException(404, "Taller no encontrado")
+        data = await _validate_vehicle_workshop_fields({**original_workshop, **data})
+        data["Nro"] = original_workshop.get("Nro")  # Inmutable incluso en API.
+        data.pop("Dirección", None)  # Se conserva el campo histórico en MongoDB.
     if module == "seguros":
         original_insurance = await db.seguros.find_one({"id": record_id}, {"_id": 0})
         if not original_insurance:
