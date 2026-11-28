@@ -3708,9 +3708,9 @@ def _build_inventory_pdf(warehouse: dict, tools_at_wh: list, generated_by: str) 
     styles.add(ParagraphStyle(name="H2s", parent=styles["Heading2"], textColor=colors.HexColor("#111827"), spaceBefore=14, spaceAfter=4, fontSize=12))
 
     story = []
-    story.append(Paragraph(f"Inventario de Bodega — {warehouse.get('ciudad','')}", styles["Hred"]))
+    story.append(Paragraph(f"Inventario de Bodega — {escape(str(warehouse.get('ciudad') or '-'))}", styles["Hred"]))
     story.append(Paragraph(
-        f"Bodega: <b>{escape(str(warehouse.get('nombre','')))}</b> · Fecha: {datetime.now().strftime('%Y-%m-%d %H:%M')} · Generado por: {escape(generated_by)}",
+        f"Bodega: <b>{escape(str(warehouse.get('nombre','')))}</b> · Fecha: {datetime.now().strftime('%Y-%m-%d %H:%M')} · Generado por: {escape(str(generated_by or "Sistema"))}",
         styles["Small"],
     ))
     story.append(Spacer(1, 12))
@@ -3721,7 +3721,7 @@ def _build_inventory_pdf(warehouse: dict, tools_at_wh: list, generated_by: str) 
         val = float(t.get("valor") or 0)
         total += val
         rows.append([
-            t.get("tool_code") or "-",
+            str(t.get("tool_code") or "-"),
             str(t.get("marca") or "-")[:22],
             str(t.get("modelo") or "-")[:22],
             str(t.get("serie") or "-")[:18],
@@ -3747,8 +3747,10 @@ def _build_inventory_pdf(warehouse: dict, tools_at_wh: list, generated_by: str) 
     story.append(Spacer(1, 12))
     story.append(Paragraph(f"Total de herramientas: <b>{len(tools_at_wh)}</b>", styles["Normal"]))
     doc.build(story)
-    buf.seek(0)
-    return buf.getvalue()
+    pdf_bytes = buf.getvalue()
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("El generador de inventarios no devolvió un PDF válido")
+    return pdf_bytes
 
 @api.get("/tools/warehouses/{warehouse_id}/inventory/pdf")
 async def get_warehouse_inventory_pdf(warehouse_id: str, user: dict = Depends(get_current_user)):
@@ -3758,7 +3760,11 @@ async def get_warehouse_inventory_pdf(warehouse_id: str, user: dict = Depends(ge
     tools_at_wh = await list_tools_at_warehouse(warehouse_id, user)
     creator = await db.users.find_one({"id": user["id"]}, {"_id": 0})
     creator_name = (creator.get("name") if creator else None) or user.get("username")
-    pdf_bytes = _build_inventory_pdf(wh, tools_at_wh, creator_name)
+    try:
+        pdf_bytes = _build_inventory_pdf(wh, tools_at_wh, creator_name)
+    except Exception:
+        logging.exception("No fue posible generar el PDF de inventario de bodega %s", warehouse_id)
+        raise HTTPException(status_code=503, detail="No se pudo generar el PDF de inventario. Consulta los registros del servidor.")
     from io import BytesIO
     city_slug = (wh.get("ciudad") or "bodega").lower().replace(" ", "_")
     date_slug = datetime.now().strftime("%Y%m%d")
