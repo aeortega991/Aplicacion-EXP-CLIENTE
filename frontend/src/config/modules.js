@@ -31,8 +31,8 @@ export const MODULES = [
     label: "Seguros",
     icon: "ShieldCheck",
     fields: [
-      { key: "Nro", label: "Nro", type: "number" },
-      { key: "Placa Vehiculo", label: "Placa", type: "text", required: true },
+      { key: "Nro", label: "Nro (auto)", type: "number", autoGenerate: true },
+      { key: "Placa Vehiculo", label: "Placa", type: "select", required: true, dynamicSource: "flota", sourceKey: "Placa Vehiculo" },
       { key: "Aseguradora", label: "Aseguradora", type: "text" },
       { key: "Poliza seguro", label: "Póliza", type: "text" },
       { key: "Fecha de inicio", label: "Fecha Inicio", type: "date" },
