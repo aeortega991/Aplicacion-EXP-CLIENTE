@@ -42,6 +42,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(r["kpis"]["total_pagable"], "190.00")
         self.assertEqual(r["kpis"]["total_aprobado"], "110.25")
         self.assertEqual(r["kpis"]["total_en_espera"], "79.75")
+        self.assertEqual(r["kpis"]["total_exp"], "165.00")
+        self.assertEqual(r["kpis"]["total_com"], "25.00")
+        self.assertEqual(r["kpis"]["tickets_no_pago"], 9)
+        self.assertEqual(r["kpis"]["tickets_sin_estimacion"], 9)
         self.assertEqual(r["kpis"]["liquidaciones"], 3)
         self.assertEqual(r["kpis"]["tickets"], 21)
         self.assertEqual(len(r["meses"]), 2)
@@ -57,6 +61,19 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(empty["kpis"]["liquidaciones"], 0)
         self.assertEqual(empty["kpis"]["promedio"], "0.00")
         self.assertEqual(len(make_dashboard(self.rows, self.workshops, pagina=2, limite=2)["detalle"]["items"]), 1)
+
+    def test_savings_only_when_reference_available(self):
+        first = {**self.rows[0], "totales": {
+            **self.rows[0]["totales"],
+            "CS_NoPago": {"total": "0.00", "tickets": 3,
+                          "ahorro_estimado": "26.00", "tickets_sin_estimacion": 1},
+        }}
+        r = make_dashboard([first], self.workshops)
+        self.assertEqual(r["kpis"]["total_pagable"], "110.25")
+        self.assertEqual(r["kpis"]["ahorro_estimado"], "26.00")
+        self.assertEqual(r["kpis"]["tickets_sin_estimacion"], 1)
+        self.assertEqual([x["codigo"] for x in r["origen_recursos"]],
+                         ["CS_Exp", "CS_Com", "CS_NoPago"])
 
     def test_missing_approval_is_waiting_not_paid(self):
         doc = {**self.rows[0], "estado_aprobacion": None}
