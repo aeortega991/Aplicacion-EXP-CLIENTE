@@ -1254,23 +1254,29 @@ async def get_alerts(dias: int = 30, user: dict = Depends(get_current_user)):
     alerts = []
 
     seguros = await db.seguros.find({}, {"_id": 0}).to_list(5000)
+    flota = await db.flota.find({}, {"_id": 0}).to_list(5000)
+    city_by_plate = {_norm(x.get("Placa Vehiculo")): _norm(x.get("Ubicacion"))
+                     for x in flota}
+    visible_cities = await _resolve_cities("seguros", user, None)
+    today_ec = datetime.now(timezone(timedelta(hours=-5))).date()
     for s in seguros:
-        v = _iso_date(s.get("Fecha de Vencimiento"))
-        if not v: continue
-        v_naive = v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
-        dias_restantes = (v_naive - now).days
-        if dias_restantes <= dias:
+        plate = _norm(s.get("Placa Vehiculo"))
+        if visible_cities is not None and city_by_plate.get(plate) not in visible_cities:
+            continue
+        try:
+            due = datetime.strptime(str(s.get("Fecha de Vencimiento") or "")[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        remaining = (due - today_ec).days
+        # Avisar desde siete días antes; el plazo elegido en el filtro no amplía esa ventana.
+        if remaining <= min(dias, 7):
             alerts.append({
-                "tipo": "Seguro",
-                "modulo": "seguros",
-                "placa": s.get("Placa Vehiculo"),
+                "tipo": "Seguro", "modulo": "seguros", "placa": plate,
                 "descripcion": f"Póliza {s.get('Aseguradora') or s.get('Poliza seguro') or ''}".strip(),
-                "fecha_vencimiento": v.date().isoformat(),
-                "dias_restantes": dias_restantes,
-                "severity": "vencido" if dias_restantes < 0 else ("critico" if dias_restantes <= 7 else "advertencia"),
+                "fecha_vencimiento": due.isoformat(), "dias_restantes": remaining,
+                "severity": "vencido" if remaining < 0 else "critico",
             })
 
-    flota = await db.flota.find({}, {"_id": 0}).to_list(5000)
     for f in flota:
         estado = str(f.get("Estado Mantenimiento Preventivo") or "").lower()
         falta = _num(f.get("Falta para el próximo Mnnto Prev. (Km)"))
