@@ -50,7 +50,7 @@ def summarize(items):
             "mano_obra": str(sum((usd(x.get("mano_obra", "0")) for x in subset), Decimal("0")).quantize(Q)),
             "kilometraje": str(sum((usd(x.get("valor_km", "0")) for x in subset), Decimal("0")).quantize(Q)),
             "total": str(sum((usd(x.get("total", "0")) for x in subset), Decimal("0")).quantize(Q)),
-            "ahorro_estimado": str(sum((usd(x.get("ahorro_estimado", "0")) for x in subset), Decimal("0")).quantize(Q)) if group == "CS_NoPago" else "0.00",
+            "ahorro_estimado": str(sum((usd(x.get("ahorro_estimado") or "0") for x in subset), Decimal("0")).quantize(Q)) if group == "CS_NoPago" else "0.00",
             "tickets_sin_estimacion": sum(1 for x in subset if x.get("ahorro_estimado") is None) if group == "CS_NoPago" else 0,
         }
     return totals
