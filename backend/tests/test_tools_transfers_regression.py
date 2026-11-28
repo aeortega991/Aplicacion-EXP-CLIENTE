@@ -177,6 +177,39 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(result, StreamingResponse)
         self.assertTrue(bytes.fromhex(self.db.tool_transfers.docs[0]["pdf_hex"]).startswith(b"%PDF-"))
 
+    def test_current_technician_inventory_pdf_only_vigente(self):
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)
+                    and n.name == "_build_current_technician_inventory_pdf")
+        namespace = {"datetime": datetime, "escape": escape}
+        module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+        exec(compile(module, "server.py", "exec"), namespace)
+        generate = namespace["_build_current_technician_inventory_pdf"]
+        tech = {"id": "tech1", "nombre": "Alex", "apellido": "Sudario Reyes",
+                "codigo": "0924098098", "ciudad": "AMBATO"}
+        active = [
+            {"tool_code": "TL-0001", "tool_marca": "ACME", "tool_modelo": "PRUEBA 3",
+             "tool_serie": "SER-1", "fecha_asignacion": "2026-11-28",
+             "tool_valor": 3, "estado": "Vigente"},
+            {"tool_code": "TL-0002", "tool_marca": "ACME", "tool_modelo": "PRUEBA 4",
+             "tool_serie": "SER-2", "fecha_asignacion": "2026-11-28",
+             "tool_valor": 4, "estado": "Vigente"},
+        ]
+        for items in (active, []):
+            with self.subTest(count=len(items)):
+                pdf = generate(tech, items, "Usuario")
+                self.assertTrue(pdf.startswith(b"%PDF-"))
+                self.assertGreater(len(pdf), 500)
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            return
+        from io import BytesIO
+        content = "\\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(generate(tech, active, "Usuario"))).pages)
+        self.assertIn("TL-0001", content)
+        self.assertIn("TL-0002", content)
+        self.assertIn("7.00", content)
+
     def test_real_reportlab_generates_warehouse_inventory_pdf(self):
         source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
         node = next(n for n in ast.parse(source).body
