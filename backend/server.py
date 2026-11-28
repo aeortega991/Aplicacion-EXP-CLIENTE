@@ -1322,7 +1322,7 @@ async def get_alerts(dias: int = 30, user: dict = Depends(get_current_user)):
             pass  # Fechas históricas mal formadas: no inventar vencimientos.
         days_left = (date_due - today_ec).days if date_due else None
         # Un vencimiento se alerta aun si ya figura un pago anterior: puede requerir renovación.
-        if days_left is not None and days_left <= dias:
+        if days_left is not None and days_left <= min(dias, 7):
             alerts.append({
                 "tipo": "Impuesto",
                 "modulo": "impuestos",
