@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import api, { formatApiError, money } from "@/lib/api";
+import api, { formatApiError, money, pdfErrorMessage, savePdfBlob } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -84,15 +84,11 @@ export default function BodegasPage() {
     if (!selected) return;
     try {
       const pdf = await api.get(`/tools/warehouses/${selected.id}/inventory/pdf`, { responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([pdf.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `inventario_${(selected.ciudad || "bodega").toLowerCase()}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch { toast.error("PDF no disponible"); }
+      await savePdfBlob(pdf.data, `inventario_${(selected.ciudad || "bodega").toLowerCase()}.pdf`);
+    } catch (err) {
+      const detail = err?.response ? await pdfErrorMessage(err) : (err?.message || "Error desconocido");
+      toast.error(`No se pudo descargar el inventario PDF: ${detail}`);
+    }
   };
 
   if (selected) {
