@@ -102,6 +102,72 @@ class SAPXLSXTests(unittest.TestCase):
         self.assertEqual(summary["total_advertencias"], 1)
         self.assertEqual(summary["total_validos"], 1)
 
+    def test_sap_hash_dates_are_missing_not_invalid(self):
+        # Casos reales del reporte SAP: solucion I/N y compra O pueden venir '#'.
+        wb = Workbook()
+        ws = wb.active
+        header, row = make_rows()
+        row[2] = "1377309"
+        row[7] = "28.07.2026"    # H: fecha de creacion
+        row[8] = "#"             # I: fecha de solucion
+        row[9] = "30.07.2026"    # J: finalizacion, no debe sustituir solucion
+        row[13] = "#"            # N: segunda fecha de solucion
+        row[14] = "#"            # O: fecha de compra
+        row[28] = "#"            # AC: inicio prometida
+        ws.append(header)
+        ws.append(row)
+        output = io.BytesIO()
+        wb.save(output)
+        result = parse_sap_xlsx(output.getvalue())
+        self.assertEqual(result["errores"], [])
+        self.assertEqual(len(result["tickets"]), 1)
+        ticket = result["tickets"][0]
+        self.assertIsNone(ticket["fecha_solucion"])
+        self.assertIsNone(ticket["fecha_compra"])
+        self.assertIsNone(ticket["inicio_prometida"])
+        self.assertEqual(ticket["fecha_finalizacion"], "2026-07-30")
+        self.assertEqual(ticket["periodo_solucion"], None)
+        self.assertTrue(ticket["no_pagable"])
+        self.assertIn("SIN_FECHA_SOLUCION", ticket["motivos"])
+        self.assertEqual(preview_summary(result)["total_advertencias"], 1)
+
+    def test_xml_hash_dates_are_missing_not_invalid(self):
+        from xml.sax.saxutils import escape as xml_escape
+        header, row = make_rows()
+        row[2] = "1399256"
+        row[7] = "26.08.2026"
+        row[8] = "#"
+        row[9] = "26.08.2026"
+        row[13] = "#"
+        row[14] = "#"
+        row[28] = "#"
+        def as_xml(values):
+            return "<Row>" + "".join(
+                f'<Cell ss:Index="{i}"><Data ss:Type="String">{xml_escape(str(v))}</Data></Cell>'
+                for i, v in enumerate(values, 1) if v
+            ) + "</Row>"
+        source = (f'<Workbook xmlns="{SS_NS}" xmlns:ss="{SS_NS}">'
+                  f'<Worksheet ss:Name="SAP"><Table>{as_xml(header)}{as_xml(row)}</Table></Worksheet>'
+                  '</Workbook>').encode()
+        parsed = parse_sap_xml(source)
+        self.assertEqual(parsed["errores"], [])
+        self.assertIsNone(parsed["tickets"][0]["fecha_solucion"])
+        self.assertIn("SIN_FECHA_SOLUCION", parsed["tickets"][0]["motivos"])
+
+    def test_malformed_non_placeholder_solution_date_still_blocks(self):
+        wb = Workbook()
+        ws = wb.active
+        h, row = make_rows()
+        row[8] = "99.99.2026"
+        row[13] = "99.99.2026"
+        ws.append(h)
+        ws.append(row)
+        buf = io.BytesIO()
+        wb.save(buf)
+        result = parse_sap_xlsx(buf.getvalue())
+        self.assertEqual(len(result["tickets"]), 0)
+        self.assertEqual(len(result["errores"]), 1)
+
     def test_confirmation_calls_same_xml_xlsx_reader_as_preview(self):
         # Regresión: el POST de confirmación llamaba antes a read_xml,
         # función inexistente tras añadir soporte XLSX.
