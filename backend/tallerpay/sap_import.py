@@ -76,6 +76,43 @@ def _cells(row):
     return cells
 
 
+def technician_column_pair(header):
+    """Identifica la dupla nombre/código técnico usando las columnas físicas SAP.
+
+    U contiene Técnico de servicios y V el código (cabecera V puede estar vacía).
+    Si SAP desplaza ambas columnas en otro layout, utiliza su cabecera real.
+    Nunca tomar Categoría de servicio como nombre ni el nombre como código.
+    """
+    from unicodedata import normalize, category
+    def key(value):
+        raw = normalize("NFD", str(value or "").casefold())
+        return "".join(c for c in raw if category(c) != "Mn").strip()
+    matches = [column for column, label in header.items()
+               if key(label) == "tecnico de servicios"]
+    if len(matches) != 1:
+        raise ValueError("Formato SAP incompatible: no se identifica la columna 'Técnico de servicios'")
+    name_col = matches[0]
+    code_col = name_col + 1
+    if name_col < 2 or code_col > 1024:
+        raise ValueError("Formato SAP incompatible: falta columna de código del técnico")
+    return name_col, code_col
+
+
+def assign_technician_fields(record, source, cols, row_number, ticket_id):
+    name_col, code_col = cols
+    name = clean(source.get(name_col, ""))
+    code = clean(source.get(code_col, ""))
+    if code in {"#", "-", "—", "..", "Sin asignar"}:
+        code = ""
+    elif code and not re.fullmatch(r"\\d{6,15}", code):
+        raise ValueError(
+            f"Fila {row_number} (ticket {ticket_id}): código de técnico no numérico "
+            f"en columna {code_col}; revisar estructura SAP"
+        )
+    record["tecnico"] = name
+    record["tecnico_codigo"] = code
+
+
 def is_foraneo(route, code):
     from unicodedata import normalize, category
     raw = normalize("NFD", f"{route} {code}".upper())
@@ -106,6 +143,7 @@ def parse_sap_xml(content):
         if table is None:
             continue
         header_found_here = False
+        technician_cols = None
         excel_row = 0
         for row in table.findall(SS + "Row"):
             excel_row = int(row.get(SS + "Index", excel_row + 1))
@@ -117,6 +155,7 @@ def parse_sap_xml(content):
                     header_found_here = True
                     found_header = True
                     source_sheet = sheet.get(SS + "Name", "SAP")
+                    technician_cols = technician_column_pair(cells)
                 continue
             # Evita filas totalizadoras, sin ID de ticket, sin datos.
             ticket_id = cells.get(3, "").strip()
@@ -133,6 +172,11 @@ def parse_sap_xml(content):
             seen.add(ticket_id)
             record = {key: cells.get(col, "") for key, col in FIELDS.items()}
             record["ticket_id"] = ticket_id
+            try:
+                assign_technician_fields(record, cells, technician_cols, excel_row, ticket_id)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
             original_start = record["inicio_prometida"]
             record["inicio_prometida_original"] = original_start
             try:
@@ -194,6 +238,7 @@ def parse_sap_xlsx(content):
     try:
         for sheet in wb.worksheets:
             found = False
+            technician_cols = None
             tickets, errors, seen = [], [], set()
             for row_num, row in enumerate(sheet.iter_rows(values_only=True), start=1):
                 if row_num > MAX_ROWS + 200:
@@ -215,6 +260,7 @@ def parse_sap_xlsx(content):
                             at(4).casefold() == "estado" and
                             "soluci" in at(9).casefold()):
                         found = True
+                        technician_cols = technician_column_pair({i: at(i) for i in range(1, len(row) + 1)})
                     continue
                 ticket_id = at(3)
                 if not ticket_id:
@@ -230,6 +276,12 @@ def parse_sap_xlsx(content):
                 seen.add(ticket_id)
                 record = {key: at(col) for key, col in FIELDS.items()}
                 record["ticket_id"] = ticket_id
+                try:
+                    assign_technician_fields(record, {i: at(i) for i in range(1, max(technician_cols) + 1)},
+                                             technician_cols, row_num, ticket_id)
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    continue
                 original_start = record["inicio_prometida"]
                 record["inicio_prometida_original"] = original_start
                 try:
