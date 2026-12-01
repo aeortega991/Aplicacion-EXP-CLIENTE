@@ -39,7 +39,9 @@ DATE_FIELDS = {"fecha_creacion", "fecha_solucion", "fecha_finalizacion", "fecha_
 
 def parse_date(raw):
     raw = clean(raw)
-    if not raw:
+    # SAP exporta '#' cuando el campo de fecha no contiene información.
+    # Estos marcadores son ausencia de fecha, NO una fecha mal formada.
+    if not raw or raw in {"#", "-", "—", ".."}:
         return None
     # Timestamp SAP: '19.10.2026 05:00:00 UTC-5' -> fecha local de negocio.
     value = raw[:10]
@@ -138,6 +140,10 @@ def parse_sap_xml(content):
                     record[field] = parse_date(record[field])
                 try:
                     record["inicio_prometida"] = parse_date(original_start)
+                    if original_start.strip() in {"#", "-", "—", ".."}:
+                        record["advertencia_inicio_prometida"] = (
+                            f"Fila {excel_row} (ticket {ticket_id}): sin fecha de Inicio Prometida (SAP: {original_start})"
+                        )
                 except ValueError:
                     record["inicio_prometida"] = None
                     record["advertencia_inicio_prometida"] = (
@@ -231,6 +237,10 @@ def parse_sap_xlsx(content):
                         record[field] = parse_date(record[field])
                     try:
                         record["inicio_prometida"] = parse_date(original_start)
+                        if original_start.strip() in {"#", "-", "—", ".."}:
+                            record["advertencia_inicio_prometida"] = (
+                                f"Fila {row_num} (ticket {ticket_id}): sin fecha de Inicio Prometida (SAP: {original_start})"
+                            )
                     except ValueError:
                         record["inicio_prometida"] = None
                         record["advertencia_inicio_prometida"] = (
