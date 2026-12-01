@@ -104,7 +104,7 @@ def assign_technician_fields(record, source, cols, row_number, ticket_id):
     code = clean(source.get(code_col, ""))
     if code in {"#", "-", "—", "..", "Sin asignar"}:
         code = ""
-    elif code and not re.fullmatch(r"\\d{6,15}", code):
+    elif code and not re.fullmatch(r"\d{6,15}", code):
         raise ValueError(
             f"Fila {row_number} (ticket {ticket_id}): código de técnico no numérico "
             f"en columna {code_col}; revisar estructura SAP"
