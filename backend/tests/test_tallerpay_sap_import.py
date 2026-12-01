@@ -11,6 +11,7 @@ from fastapi import UploadFile, HTTPException
 def make_rows():
     header = [""] * 29
     header[1], header[3], header[8] = "Ticket", "Estado", "Fecha de solución"
+    header[19], header[20] = "Categoría de servicio", "Técnico de servicios"
     a = [""] * 29
     a[1] = "Instalación comercial"
     a[2] = "1435400"
@@ -20,6 +21,7 @@ def make_rows():
     a[12] = "FACTURADO"
     a[13] = "14.10.2026"
     a[18] = "INSTALACION NIVEL 1"
+    a[19] = "GENERAL"
     a[20] = "CESAR FERNANDO"
     a[21] = "8000000147"
     a[22] = "Sin asignar"
@@ -61,6 +63,8 @@ class SAPXLSXTests(unittest.TestCase):
         self.assertEqual(ticket["ticket_id"], "1435400")
         self.assertEqual(ticket["fecha_solucion"], "2026-10-14")
         self.assertEqual(ticket["codigo_act"], "SG04AEAD02")
+        self.assertEqual(ticket["tecnico"], "CESAR FERNANDO")
+        self.assertEqual(ticket["tecnico_codigo"], "8000000147")
         self.assertTrue(ticket["facturado"])
         self.assertTrue(ticket["es_foraneo"])
         self.assertEqual(preview_summary(result)["periodos"], {"2026-10": 1})
@@ -70,6 +74,64 @@ class SAPXLSXTests(unittest.TestCase):
         b = parse_sap_file(self.xml(), "sap.xml")["tickets"][0]
         self.assertEqual({k:v for k,v in a.items() if k!="fila_origen"},
                          {k:v for k,v in b.items() if k!="fila_origen"})
+
+    def test_real_layout_quito_jose_rafael_xml_and_xlsx(self):
+        header, row = make_rows()
+        row[2] = "1444645"
+        row[8], row[13] = "29.10.2026", "29.10.2026"
+        row[19] = "LAVADORAS_LAVAVAJILLAS_SECADORAS"
+        row[20] = "JOSE RAFAEL LAZO GOMEZ"
+        row[21] = "8000000287"
+        from xml.sax.saxutils import escape as xml_escape
+        def xml_row(values):
+            return "<Row>" + "".join(
+                f'<Cell ss:Index="{i}"><Data ss:Type="String">{xml_escape(str(v))}</Data></Cell>'
+                for i, v in enumerate(values, 1) if v
+            ) + "</Row>"
+        xml_data = (f'<Workbook xmlns="{SS_NS}" xmlns:ss="{SS_NS}">'
+                    f'<Worksheet ss:Name="SAP"><Table>{xml_row(header)}{xml_row(row)}</Table>'
+                    '</Worksheet></Workbook>').encode()
+        wb = Workbook()
+        wb.active.append(header)
+        wb.active.append(row)
+        output = io.BytesIO()
+        wb.save(output)
+        for parsed in (parse_sap_xml(xml_data), parse_sap_xlsx(output.getvalue())):
+            with self.subTest(hoja=parsed["hoja"]):
+                self.assertFalse(parsed["errores"])
+                self.assertEqual(len(parsed["tickets"]), 1)
+                item = parsed["tickets"][0]
+                self.assertEqual(item["tecnico"], "JOSE RAFAEL LAZO GOMEZ")
+                self.assertEqual(item["tecnico_codigo"], "8000000287")
+                self.assertEqual(item["periodo_solucion"], "2026-10")
+                self.assertNotEqual(item["tecnico"], item["tecnico_codigo"])
+
+    def test_shifted_technician_header_uses_matching_pair(self):
+        header, row = make_rows()
+        header[20] = ""
+        header[21] = "Técnico de servicios"
+        row[21] = "JOSE RAFAEL LAZO GOMEZ"
+        row[22] = "8000000287"
+        wb = Workbook()
+        wb.active.append(header)
+        wb.active.append(row)
+        output = io.BytesIO()
+        wb.save(output)
+        parsed = parse_sap_xlsx(output.getvalue())
+        self.assertEqual(parsed["errores"], [])
+        self.assertEqual(parsed["tickets"][0]["tecnico_codigo"], "8000000287")
+
+    def test_reject_name_imported_as_technician_code(self):
+        header, row = make_rows()
+        row[21] = "JOSE RAFAEL LAZO GOMEZ"
+        wb = Workbook()
+        wb.active.append(header)
+        wb.active.append(row)
+        output = io.BytesIO()
+        wb.save(output)
+        parsed = parse_sap_xlsx(output.getvalue())
+        self.assertEqual(len(parsed["tickets"]), 0)
+        self.assertIn("código de técnico no numérico", parsed["errores"][0])
 
     def test_duplicate_in_xlsx(self):
         wb = Workbook()
