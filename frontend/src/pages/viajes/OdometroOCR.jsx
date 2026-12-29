@@ -48,7 +48,7 @@ export const validKilometraje = (raw) => {
     && value >= 0 && value <= 999999999;
 };
 
-export function OdometroOCR({ onConfirm, minKm = null, disabled = false, testId = "odometro" }) {
+export function OdometroOCR({ onConfirm, onPhotoSelected, minKm = null, disabled = false, testId = "odometro" }) {
   const inputRef = useRef(null);
   const workerRef = useRef(null);
   const previewRef = useRef("");
@@ -76,6 +76,7 @@ export function OdometroOCR({ onConfirm, minKm = null, disabled = false, testId 
       toast.error("Selecciona una fotografía de máximo 8 MB.");
       return;
     }
+    onPhotoSelected?.();
     if (previewRef.current) URL.revokeObjectURL(previewRef.current);
     const url = URL.createObjectURL(file);
     previewRef.current = url;
