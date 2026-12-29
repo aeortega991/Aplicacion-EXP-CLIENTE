@@ -22,6 +22,7 @@ import ModulePage from "@/pages/ModulePage";
 import UsersPage from "@/pages/UsersPage";
 import AlertsPage from "@/pages/AlertsPage";
 import RutasMap from "@/pages/RutasMap";
+import GeoServicioPage from "@/pages/GeoServicioPage";
 import VehicleHistory from "@/pages/VehicleHistory";
 import ToolsDashboard from "@/pages/tools/ToolsDashboard";
 import HerramientasPage from "@/pages/tools/HerramientasPage";
@@ -119,6 +120,7 @@ function App() {
           <Route path="/sso/callback" element={<SsoCallback />} />
           <Route path="/" element={<Protected><Hub /></Protected>} />
           <Route path="/permisos" element={<Protected><AdminOnly><PermissionsPage /></AdminOnly></Protected>} />
+          <Route path="/geoservicio" element={<Protected><RequireAccess resource="geoservicio"><RequireAccess resource="geo_consulta"><GeoServicioPage /></RequireAccess></RequireAccess></Protected>} />
           <Route path="/vehiculos" element={<Protected><RequireAccess resource="vehiculos"><AppLayout /></RequireAccess></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="alertas" element={<AlertsPage />} />
