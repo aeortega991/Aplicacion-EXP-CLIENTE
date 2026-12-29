@@ -220,7 +220,7 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
                      "server.py", "exec"), namespace)
         verify = namespace["_validate_tool_image"]
-        sample = b"\\xff\\xd8\\xff" + b"x" * 100
+        sample = bytes.fromhex("ffd8ff") + b"x" * 100
         good = "data:image/jpeg;base64," + base64.b64encode(sample).decode()
         self.assertEqual(verify(good, required=True), good)
         for invalid in (None, "data:text/html;base64,PGgxPg==",
