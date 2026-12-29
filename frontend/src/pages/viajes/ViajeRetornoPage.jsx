@@ -109,7 +109,8 @@ export default function ViajeRetornoPage() {
                       <div className="mt-2">
                         <OdometroOCR key={sel.id} testId="retorno-ocr" disabled={saving}
                           minKm={Number(sel["Kms Inicial (Odómetro)"] || 0)}
-                          onConfirm={(v) => setForm((s) => ({ ...s, [f.key]: v }))} />
+                          onConfirm={(v) => setForm((s) => ({ ...s, [f.key]: v }))}
+                          onPhotoSelected={() => setForm((s) => ({ ...s, [f.key]: "" }))} />
                       </div>
                     )}
                   </div>
