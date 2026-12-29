@@ -2209,6 +2209,9 @@ async def _shutdown():
 class ToolIn(BaseModel):
     marca: str
     imagen_data: Optional[str] = None
+    tiene_vencimiento: bool = False
+    fecha_vencimiento: Optional[str] = None
+    metrologia: bool = False
     modelo: Optional[str] = None
     serie: Optional[str] = None
     descripcion: Optional[str] = None
@@ -2218,6 +2221,9 @@ class ToolIn(BaseModel):
 class ToolUpdate(BaseModel):
     marca: Optional[str] = None
     imagen_data: Optional[str] = None
+    tiene_vencimiento: Optional[bool] = None
+    fecha_vencimiento: Optional[str] = None
+    metrologia: Optional[bool] = None
     modelo: Optional[str] = None
     serie: Optional[str] = None
     descripcion: Optional[str] = None
@@ -2417,15 +2423,56 @@ def _validate_tool_image(value: Optional[str], required: bool = False) -> Option
     return value
 
 
+def _tool_due_date(value, label="fecha de vencimiento"):
+    from datetime import date
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail=f"Formato inválido para {label}; usa AAAA-MM-DD")
+
+
+def _metrology_status(tool, today=None):
+    from datetime import date
+    today = today or datetime.now(timezone(timedelta(hours=-5))).date()
+    when = _tool_due_date(tool.get("metrologia_proxima_calibracion"), "próxima calibración")
+    if not when:
+        return "Sin configurar"
+    days = (when - today).days
+    return "Atrasado" if days < 0 else ("Cercano" if days <= 5 else "OK")
+
+
+def _metrology_next_date(calibrated, frequency):
+    import calendar
+    months = {"Mensual": 1, "Semestral": 6, "Anual": 12}
+    if frequency not in months:
+        raise HTTPException(status_code=422, detail="Frecuencia inválida")
+    month_index = (calibrated.year * 12 + calibrated.month - 1) + months[frequency]
+    year, month = divmod(month_index, 12)
+    return calibrated.replace(year=year, month=month + 1,
+                              day=min(calibrated.day, calendar.monthrange(year, month + 1)[1]))
+
+
 @api.post("/tools/tools")
 async def create_tool(payload: ToolIn, user: dict = Depends(get_current_user)):
     await _require_resource_edit("her_inventario", user)
     image = _validate_tool_image(payload.imagen_data, required=True)
+    if payload.tiene_vencimiento and not payload.fecha_vencimiento:
+        raise HTTPException(422, "Debe ingresar la fecha de vencimiento")
+    if payload.fecha_vencimiento:
+        _tool_due_date(payload.fecha_vencimiento)
     doc = {
         "id": str(uuid.uuid4()),
         "tool_id": await _next_tool_code(),
         "marca": payload.marca.strip(),
         "imagen_data": image,
+        "tiene_vencimiento": payload.tiene_vencimiento,
+        "fecha_vencimiento": payload.fecha_vencimiento if payload.tiene_vencimiento else None,
+        "metrologia": payload.metrologia,
+        "metrologia_frecuencia": None,
+        "metrologia_proxima_calibracion": None,
+        "metrologia_historial": [],
         "modelo": (payload.modelo or "").strip() or None,
         "serie": (payload.serie or "").strip() or None,
         "descripcion": (payload.descripcion or "").strip() or None,
@@ -2447,6 +2494,18 @@ async def update_tool(tool_id: str, payload: ToolUpdate, user: dict = Depends(ge
     update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None or k in ("modelo","serie","descripcion","fecha_compra")}
     if "imagen_data" in update:
         update["imagen_data"] = _validate_tool_image(update["imagen_data"], required=True)
+    current = await db.tools.find_one({"id": tool_id}, {"_id": 0})
+    if not current:
+        raise HTTPException(404, "Herramienta no encontrada")
+    if update.get("tiene_vencimiento", current.get("tiene_vencimiento", False)):
+        expiry = update.get("fecha_vencimiento", current.get("fecha_vencimiento"))
+        if not expiry:
+            raise HTTPException(422, "Debe ingresar la fecha de vencimiento")
+        _tool_due_date(expiry)
+    elif "tiene_vencimiento" in update:
+        update["fecha_vencimiento"] = None
+    elif update.get("fecha_vencimiento"):
+        _tool_due_date(update["fecha_vencimiento"])
     if "estado" in update and update["estado"] not in ("Activa", "Inactiva"):
         raise HTTPException(status_code=400, detail="Estado inválido")
     if not update:
