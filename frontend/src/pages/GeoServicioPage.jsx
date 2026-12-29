@@ -16,6 +16,7 @@ import { toast } from "sonner";
 
 const TYPE_LABELS = {
   "Base REFERENCIAS": "Base de referencias",
+  "Base Excel": "Base de referencias",
   "Base territorial": "Base territorial",
   "AMIE (copia pública)": "AMIE · fuente externa",
   "Fuente web": "Fuente web",
@@ -70,7 +71,7 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
     try {
       const master = await loadTerritories();
       if (!master.configured) {
-        toast.error("Un administrador debe cargar BASE_GENERAL antes de registrar referencias.");
+        toast.error("Un administrador debe cargar el catálogo Excel antes de registrar referencias.");
         return;
       }
       const rows = master.rows || [];
@@ -128,7 +129,7 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
     if (!/\.xlsx$/i.test(file.name) || file.size > 15 * 1024 * 1024) {
       toast.error("Selecciona el Excel original .xlsx (máximo 15 MB)."); return;
     }
-    if (!window.confirm("Actualizar BASE_GENERAL recalculará las macrozonas de referencias nuevas y editadas. No se eliminará ninguna referencia. ¿Continuar?")) return;
+    if (!window.confirm("Actualizar el maestro BASE_GENERAL complementará el catálogo Excel con datos territoriales confirmados. No se eliminará ninguna referencia. ¿Continuar?")) return;
     setMasterBusy(true);
     try {
       const body = new FormData(); body.append("file", file);
@@ -187,9 +188,9 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
         {canEdit && (
           <div className="flex flex-wrap gap-3 items-center border-t pt-3">
             <div className="flex-1 min-w-48">
-              <p className="text-sm font-medium">Maestro territorial (BASE_GENERAL)</p>
+              <p className="text-sm font-medium">Maestro territorial</p>
               <p className="text-xs text-neutral-500">
-                {catalog?.master_configured ? `${number(territories?.rows?.length)} parroquias · ${number(territories?.conflicts)} pendientes de validación` : "Pendiente de carga. Se necesita para crear o editar referencias."}
+                {catalog?.master_configured ? `${number(territories?.rows?.length)} parroquias · ${number(territories?.conflicts)} pendientes de validación` : "Se genera automáticamente al importar el Excel de búsqueda."}
               </p>
               {!!territories?.skipped?.length && (
                 <p className="text-xs text-amber-800 mt-1">Filas incompletas omitidas: {territories.skipped.join(", ")}.</p>
@@ -207,7 +208,7 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
             </div>
             {user?.role === "admin" && (
               <label className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${masterBusy ? "opacity-50 pointer-events-none" : ""}`}>
-                <Upload className="w-4 h-4"/>{masterBusy ? "Cargando Excel…" : "Importar BASE_GENERAL"}
+                <Upload className="w-4 h-4"/>{masterBusy ? "Cargando Excel…" : "Maestro BASE_GENERAL (opcional)"}
                 <input type="file" accept=".xlsx" className="sr-only" disabled={masterBusy} onChange={uploadMaster}/>
               </label>
             )}
@@ -218,7 +219,7 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
         <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? "Editar referencia" : "Nueva referencia"}</DialogTitle>
-            <DialogDescription>La macrozona se obtiene automáticamente de BASE_GENERAL.</DialogDescription>
+            <DialogDescription>La macrozona se obtiene automáticamente del catálogo territorial.</DialogDescription>
           </DialogHeader>
           <form onSubmit={save} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -256,14 +257,14 @@ function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, quer
             </label>
             {route ? (
               <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 text-sm">
-                <div className="text-xs text-teal-800">Asignación desde BASE_GENERAL</div>
+                <div className="text-xs text-teal-800">Asignación desde el catálogo territorial</div>
                 <div className="font-semibold mt-1">{route.macro}</div>
-                <div>CS {route.cs} · {route.type} {route.sla ? `· ${route.sla}` : ""}</div>
+                <div>{route.cs ? `CS ${route.cs} · ` : ""}{route.type} {route.sla ? `· ${route.sla}` : ""}</div>
                 {!!route.days.length && <p className="text-xs mt-1">Días de visita: {route.days.join(", ")}</p>}
               </div>
             ) : selected ? (
               <div className="rounded-lg bg-amber-50 border border-amber-300 p-3 text-sm text-amber-900">
-                Esta parroquia tiene una asignación incompleta o en conflicto en BASE_GENERAL. Solicita su revisión antes de guardar.
+                Esta parroquia tiene una asignación incompleta o en conflicto en el catálogo territorial. Solicita su revisión antes de guardar.
               </div>
             ) : null}
             {errorText && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-800">{errorText}</div>}
@@ -330,6 +331,7 @@ export default function GeoServicioPage() {
         });
         if (valid) {
           setResults(data.results || []);
+          if (query && data.total === 1 && data.results?.length === 1) setChosen(data.results[0]);
           setTotal(data.total || 0);
           setHasSimilar(Boolean(data.has_similar));
           setAmbiguous(Boolean(data.ambiguous));
@@ -369,15 +371,15 @@ export default function GeoServicioPage() {
   };
 
 
-  const importHtml = async (event) => {
+  const importExcel = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!/\.html?$/i.test(file.name) || file.size > 13 * 1024 * 1024) {
-      toast.error("Selecciona el HTML portátil original (máximo 13 MB).");
+    if (!/\.xlsx$/i.test(file.name) || file.size > 15 * 1024 * 1024) {
+      toast.error("Selecciona el Excel .xlsx con la hoja Buscador (máximo 15 MB).");
       return;
     }
-    if (!window.confirm("Actualizar el catálogo HTML reemplazará la versión original activa, conservando las referencias nuevas o editadas. ¿Continuar?")) return;
+    if (!window.confirm("Actualizar el catálogo Excel reemplazará la versión original activa, conservando las referencias nuevas o editadas. ¿Continuar?")) return;
     setImporting(true);
     try {
       const form = new FormData(); form.append("file", file);
@@ -395,18 +397,30 @@ export default function GeoServicioPage() {
   const chosenRecord = chosen?.record;
   const selectedRoute = chosen?.route;
   const externalOnly = chosenRecord && !(chosenRecord.sources || []).some((s) =>
-    s === "Base REFERENCIAS" || s === "Base territorial" || s === "Registro manual");
+    s === "Base REFERENCIAS" || s === "Base Excel" || s === "Base territorial" || s === "Registro manual");
   const reviewFlag = Boolean(chosenRecord?.healthConflict || chosenRecord?.identityConflict ||
-    chosenRecord?.healthNewCanton || (chosenRecord?.review || []).length);
+    chosenRecord?.healthNewCanton || chosenRecord?.catalogReview || (chosenRecord?.review || []).length);
   const statusRoute = selectedRoute?.state === "orientativa";
+  const copyValue = async (value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success("Copiado al portapapeles");
+    } catch { toast.error("No fue posible copiar. Selecciona el texto manualmente."); }
+  };
+  const copyData = () => copyValue([
+    chosenRecord.name, chosenRecord.parish, chosenRecord.canton, chosenRecord.province,
+    statusRoute ? selectedRoute.macro : "Macrozona pendiente de validación",
+    statusRoute ? [selectedRoute.cs && `CS ${selectedRoute.cs}`, selectedRoute.type, (selectedRoute.days || []).join(", ")].filter(Boolean).join(" · ") : "",
+  ].filter(Boolean).join("\n"));
+
   const selectedSources = chosenRecord?.sources?.map((s) => TYPE_LABELS[s] || s) || [];
   const qualityAudit = catalog?.meta?.qualityReview?.audit || [];
   const pendingAudit = catalog?.meta?.audit || [];
 
   return (
-    <div className="min-h-screen bg-slate-50" data-testid="geoservicio-page">
+    <div className="min-h-screen bg-[#f3f7f8]" data-testid="geoservicio-page">
       <header className="bg-[#102c44] text-white border-b-[3px] border-teal-500">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 py-4 flex flex-wrap justify-between gap-4 items-center">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap justify-between gap-4 items-center">
           <div className="flex gap-3 items-center">
             <div className="w-10 h-10 flex items-center justify-center bg-teal-700 rounded-lg">
               <MapPinned className="w-6 h-6"/>
@@ -417,7 +431,7 @@ export default function GeoServicioPage() {
             </div>
           </div>
           <div className="flex gap-2 items-center flex-wrap">
-            <span className="text-sm text-slate-200">Ecuador</span>
+            <a href="#geo-catalogo" onClick={() => { const panel = document.getElementById("geo-catalogo"); if (panel) panel.open = true; }} className="text-sm text-white underline">Catálogo</a>
             <Button variant="outline" className="text-slate-900" onClick={() => setSourcesOpen(true)}>
               <BookOpen className="w-4 h-4 mr-2" /> Fuentes y cobertura
             </Button>
@@ -430,19 +444,19 @@ export default function GeoServicioPage() {
           </div>
         </div>
       </header>
-      <main className="max-w-7xl mx-auto p-4 sm:p-8 space-y-5">
+      <main className="max-w-7xl mx-auto p-4 sm:p-5 space-y-3 shadow-sm">
         <div className="flex flex-wrap gap-4 justify-between items-start">
           <div>
             <div className="text-xs font-semibold tracking-widest text-teal-700">CALL CENTER / SERVICIO TÉCNICO</div>
-            <h1 className="text-3xl font-bold mt-2">Encuentra la parroquia</h1>
-            <p className="text-sm text-neutral-500 mt-2 max-w-3xl">Busca un lugar que el cliente conozca y verifica el territorio antes de preasignar su ruta.</p>
+            <h1 className="text-3xl font-bold mt-1 text-[#102c44]">Encuentra la parroquia</h1>
+            <p className="text-sm text-neutral-500 mt-1 max-w-3xl">Busca un lugar que el cliente conozca y verifica el territorio antes de preasignar su ruta.</p>
           </div>
-          <Card className="p-4 min-w-[210px]">
+          <Card className="p-3 min-w-[210px] shadow-sm">
             <div className="text-xs text-neutral-500">Catálogo {catalog?.configured ? "disponible" : "pendiente"}</div>
             <div className="text-3xl font-bold mt-1">{catalog?.configured ? number(catalog.total) : "—"}</div>
             <div className="text-xs text-neutral-500">referencias y territorios consultables</div>
             <div className="text-xs text-neutral-500 mt-1">
-              {catalog?.configured ? `${catalog.provinces.length} provincias · ${catalog.provinces.reduce((sum, p) => sum + p.cantons.length, 0)} cantones` : "Importa el HTML original"}
+              {catalog?.configured ? `${catalog.provinces.length} provincias · ${catalog.provinces.reduce((sum, p) => sum + p.cantons.length, 0)} cantones` : "Importa el Excel de búsqueda"}
             </div>
           </Card>
         </div>
@@ -450,28 +464,10 @@ export default function GeoServicioPage() {
         {!catalog?.original_configured && (
           <Card className="p-5 border-amber-300 bg-amber-50">
             <h2 className="font-bold">Catálogo inicial pendiente</h2>
-            <p className="text-sm mt-1">Para preservar todas las referencias verificadas, un administrador debe importar una vez el archivo GeoServicio_Consulta_Parroquias_Portable.html.</p>
+            <p className="text-sm mt-1">Un administrador debe importar el Excel con la hoja Buscador para activar la consulta.</p>
           </Card>
         )}
-        {user?.role === "admin" && (
-          <Card className="p-3 flex flex-wrap items-center gap-3">
-            <Upload className="w-5 h-5 text-teal-700"/>
-            <div className="flex-1 min-w-48">
-              <div className="text-sm font-medium">Administrar catálogo territorial</div>
-              <p className="text-xs text-neutral-500">Importar o actualizar desde el HTML original sin eliminar altas ni correcciones manuales.</p>
-            </div>
-            <label className={`inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#102c44] text-white px-3 py-2 text-sm ${importing ? "opacity-50 pointer-events-none" : ""}`}>
-              <Upload className="w-4 h-4"/>{importing ? "Importando…" : "Importar HTML"}
-              <input type="file" accept=".html,text/html" className="sr-only" disabled={importing} onChange={importHtml}/>
-            </label>
-          </Card>
-        )}
-
-        <GeoCatalogManager catalog={catalog} user={user} chosenRecord={chosenRecord}
-          province={province} canton={canton} query={query} category={category}
-          onChanged={async () => { await loadCatalog(); setRefresh((v) => v + 1); }}/>
-
-        <Card className="p-4 sm:p-6 space-y-4">
+        <Card className="p-4 sm:p-5 space-y-3 shadow-sm">
           <div className="flex justify-between items-center">
             <h2 className="font-semibold text-lg flex items-center gap-2"><Search className="w-5 h-5 text-teal-700"/> Ubicación y referencia</h2>
             <Button variant="ghost" size="sm" onClick={reset}>Limpiar búsqueda</Button>
@@ -502,10 +498,11 @@ export default function GeoServicioPage() {
                   onChange={(e) => { setQuery(e.target.value); setSimilar(false); }}
                   onKeyDown={(e) => { if (e.key === "Enter") searchNow(); }}
                   disabled={!canton} placeholder="Ej.: estadio, barrio, hospital, colegio…"/>
-                <Button type="button" onClick={searchNow} disabled={!canton}><Search className="w-4 h-4"/></Button>
+                <Button type="button" className="bg-teal-700 hover:bg-teal-800" onClick={searchNow} disabled={!canton}><Search className="w-4 h-4 mr-1"/> Buscar</Button>
               </div>
             </div>
           </div>
+          <div className="text-xs font-semibold text-slate-700">Tipo de referencia <span className="font-normal text-slate-500">Opcional</span></div>
           <div className="flex flex-wrap gap-1.5">
             {categories.map((c) => (
               <Button key={c} type="button" size="sm" variant={category === c ? "default" : "outline"}
@@ -516,10 +513,10 @@ export default function GeoServicioPage() {
           <div className="text-xs text-neutral-500">Prueba con referencias conocidas de la provincia y el cantón seleccionados.</div>
         </Card>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <Card className="p-4 sm:p-5 space-y-3">
+        <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr] gap-4 items-start">
+          <Card className="p-4 sm:p-5 space-y-3 min-h-[290px] shadow-sm">
             <div className="flex flex-wrap justify-between gap-2 items-center">
-              <h2 className="font-semibold text-lg">Referencias encontradas</h2>
+              <div><h2 className="font-semibold text-lg text-[#102c44]">Referencias encontradas</h2><p className="text-xs text-slate-500">Selecciona la referencia correcta para ver la parroquia.</p></div>
               <Badge variant="secondary">{loading ? "Buscando…" : `${number(total)} resultados`}</Badge>
             </div>
             {!province || !canton ? <p className="text-neutral-500 text-sm py-10 text-center">Selecciona provincia y cantón para comenzar.</p> : (
@@ -534,17 +531,14 @@ export default function GeoServicioPage() {
                   <div className="space-y-2 max-h-[620px] overflow-y-auto">
                     {results.slice(0, showCount).map((match, idx) => (
                       <button key={match.record.id || idx} type="button" onClick={() => setChosen(match)}
-                        className={`w-full rounded-lg p-3 border text-left hover:border-teal-600 ${chosen === match ? "bg-teal-50 border-teal-600" : "bg-white border-neutral-200"}`}>
+                        className={`w-full rounded-lg p-3 border text-left hover:border-teal-600 ${chosen === match ? "bg-teal-50 border-teal-600 border-l-4" : "bg-white border-neutral-200"}`}>
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-semibold text-sm">{match.record.name}</div>
-                          <Badge variant="secondary" className="shrink-0">{match.kind}</Badge>
+                          <span className="text-xs font-semibold text-teal-800 shrink-0">{match.record.parish}</span>
                         </div>
-                        <p className="text-xs text-neutral-500 mt-1">{match.record.cat}</p>
-                        <div className="text-xs mt-1 text-slate-700">
-                          Parroquia: <b>{match.record.parish}</b>
-                        </div>
+                        <p className="text-xs text-neutral-500 mt-1">{match.record.cat} · {match.kind}</p>
                         {match.duplicate && <div className="text-xs text-amber-800 mt-1">Nombre duplicado en la misma parroquia</div>}
-                        {match.record.healthConflict || match.record.identityConflict || match.ambiguous ? (
+                        {match.record.healthConflict || match.record.identityConflict || match.record.catalogReview || match.ambiguous ? (
                           <div className="text-xs text-amber-800 mt-1">Ubicación por confirmar</div>
                         ) : null}
                       </button>
@@ -564,7 +558,7 @@ export default function GeoServicioPage() {
             )}
           </Card>
 
-          <Card className="p-4 sm:p-5 space-y-4">
+          <Card className="p-4 sm:p-5 space-y-3 shadow-sm">
             <h2 className="font-semibold text-lg flex items-center gap-2"><MapPinned className="w-5 h-5 text-teal-700"/> Parroquia sugerida</h2>
             {!chosenRecord ? (
               <div className="text-center text-neutral-500 text-sm py-12">
@@ -572,26 +566,29 @@ export default function GeoServicioPage() {
               </div>
             ) : (
               <>
-                <div className="space-y-1">
-                  <div className="text-xs text-neutral-500">Referencia seleccionada</div>
-                  <div className="font-bold text-xl">{chosenRecord.name}</div>
-                  <div className="text-xs text-neutral-500">{chosenRecord.cat} · {chosen.kind}{chosenRecord.origin === "nueva" ? " · Nueva" : chosenRecord.origin === "editada" ? " · Editada" : ""}</div>
+                <div className="space-y-1 border-b pb-3">
+                  {statusRoute && <Badge variant="secondary" className="bg-teal-50 text-teal-800">Coincidencia en base interna</Badge>}
+                  <div className="text-xs font-semibold text-slate-500 uppercase">Parroquia sugerida</div>
+                  <div className="font-bold text-2xl text-[#102c44]">{chosenRecord.parish}</div>
+                  <p className="text-xs text-slate-500">{chosenRecord.canton} · {chosenRecord.province}</p>
                 </div>
-                <div className="grid grid-cols-2 gap-3 text-sm">
-                  <div><div className="text-xs text-neutral-500">Provincia</div><b>{chosenRecord.province}</b></div>
-                  <div><div className="text-xs text-neutral-500">Cantón</div><b>{chosenRecord.canton}</b></div>
-                  <div className="col-span-2"><div className="text-xs text-neutral-500">Parroquia</div><b>{chosenRecord.parish}</b></div>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold uppercase text-neutral-500">Referencia seleccionada</div>
+                  <div className="font-semibold text-sm">{chosenRecord.name}</div>
+                  <p className="text-xs text-slate-500">{selectedSources.join(" · ")}{chosenRecord.origin === "nueva" ? " · Nueva" : chosenRecord.origin === "editada" ? " · Editada" : ""}</p>
                 </div>
                 <div className={`p-3 border rounded-lg ${statusRoute ? "bg-teal-50 border-teal-200" : "bg-amber-50 border-amber-300"}`}>
-                  <div className="text-xs text-neutral-600 mb-1">Macrozona / Centro de servicio</div>
+                  <div className="text-xs text-neutral-600 mb-1">MACROZONA OPERATIVA</div>
                   {statusRoute ? (
                     <>
                       <div className="font-bold">{selectedRoute.macro || "Sin definir"}</div>
-                      <div className="text-sm mt-1">CS {selectedRoute.cs || "—"} · {selectedRoute.type === "FORANEO" ? "Foráneo" : selectedRoute.type === "URBANO" ? "Urbano" : (selectedRoute.type || "Sin tipo")}</div>
+                      <div className="text-sm mt-1">{selectedRoute.cs ? `CS ${selectedRoute.cs} · ` : ""}{selectedRoute.type === "FORANEO" ? "Foráneo" : selectedRoute.type === "URBANO" ? "Urbano" : (selectedRoute.type || "Sin tipo")}</div>
                       {selectedRoute.sla && <div className="text-xs mt-1">SLA: {selectedRoute.sla}</div>}
                       {!!selectedRoute.days?.length && <div className="text-xs mt-1">Días de visita: {selectedRoute.days.join(", ")}</div>}
                     </>
-                  ) : <div className="font-semibold text-amber-900">Asignación pendiente de validación</div>}
+                  ) : <div className="text-amber-900"><div className="font-semibold">Asignación pendiente de validación</div>
+                    {(chosenRecord.routes || []).map((r, i) => <p key={i} className="text-xs mt-1">{r.macro} {r.cs ? `· ${r.cs}` : ""} · {r.type}</p>)}
+                  </div>}
                   <p className="text-xs mt-2 text-neutral-600">{selectedRoute?.message}</p>
                 </div>
                 {chosen.duplicate && <div className="text-xs text-amber-800">Hay otra referencia con el mismo nombre en esta parroquia.</div>}
@@ -603,10 +600,14 @@ export default function GeoServicioPage() {
                   </div>}
                 {!!chosenRecord.codes?.length && <div className="text-xs text-neutral-600">Códigos: {chosenRecord.codes.join(" · ")}</div>}
                 {!!chosenRecord.aliases?.length && <div className="text-xs text-neutral-600">Otros nombres: {chosenRecord.aliases.join(" · ")}</div>}
-                <div className="text-xs text-neutral-500">Fuentes: {selectedSources.join(" · ")}</div>
+                
+                <div className="grid grid-cols-2 gap-2">
+                  <Button className="bg-teal-700 hover:bg-teal-800" onClick={() => copyValue(chosenRecord.parish)}>Copiar parroquia</Button>
+                  <Button variant="outline" onClick={copyData}>Copiar datos</Button>
+                </div>
                 <div className="flex flex-wrap gap-3">
                   <a href={mapUrl(chosenRecord.name, chosenRecord.province, chosenRecord.canton)} target="_blank" rel="noreferrer"
-                    className="text-sm underline text-blue-700 inline-flex items-center gap-1"><MapIcon className="w-4 h-4"/> Ver en mapas</a>
+                    className="text-sm w-full justify-center border border-teal-700 rounded-md p-2 text-teal-800 inline-flex items-center gap-1"><MapIcon className="w-4 h-4"/> Ver ubicación en Google Maps</a>
                   {(chosenRecord.urls || []).map((url, idx) => safeHttp(url) &&
                     <a key={idx} href={safeHttp(url)} target="_blank" rel="noreferrer" className="text-sm underline text-blue-700 inline-flex items-center gap-1">
                       Fuente {idx + 1} <ExternalLink className="w-3 h-3"/>
@@ -619,6 +620,29 @@ export default function GeoServicioPage() {
             </div>
           </Card>
         </div>
+        <details id="geo-catalogo" className="border border-slate-200 rounded-lg bg-white" open={!catalog?.original_configured ? true : undefined}>
+          <summary className="cursor-pointer p-3 text-sm font-semibold text-teal-800">Catálogo · Descargar, crear o actualizar referencias</summary>
+          <div className="p-3 pt-0 space-y-3">
+        {user?.role === "admin" && (
+          <Card className="p-3 flex flex-wrap items-center gap-3">
+            <Upload className="w-5 h-5 text-teal-700"/>
+            <div className="flex-1 min-w-48">
+              <div className="text-sm font-medium">Actualizar base de búsqueda</div>
+              <p className="text-xs text-neutral-500">Excel .xlsx con la hoja Buscador y las ocho columnas del formato. Se conservan altas y correcciones manuales.</p>
+            </div>
+            <label className={`inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#102c44] text-white px-3 py-2 text-sm ${importing ? "opacity-50 pointer-events-none" : ""}`}>
+              <Upload className="w-4 h-4"/>{importing ? "Importando…" : "Importar Excel"}
+              <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={importing} onChange={importExcel}/>
+            </label>
+          </Card>
+        )}
+
+        <GeoCatalogManager catalog={catalog} user={user} chosenRecord={chosenRecord}
+          province={province} canton={canton} query={query} category={category}
+          onChanged={async () => { await loadCatalog(); setRefresh((v) => v + 1); }}/>
+
+          </div>
+        </details>
         <div className="text-xs text-neutral-500 text-center pb-5">GeoServicio · Consulta territorial · Fuentes externas y mapas requieren conexión. No asigna rutas automáticamente.</div>
       </main>
 
@@ -650,10 +674,11 @@ export default function GeoServicioPage() {
               </Button>}
               <p className="text-xs text-neutral-500">Estas auditorías se conservan como pendientes; el sistema no asigna equivalencias territoriales no verificadas.</p>
             </div>
-          ) : <p className="text-neutral-500 text-sm">Importa el catálogo para consultar sus fuentes.</p>}
+          ) : <p className="text-neutral-500 text-sm">Importa el Excel para consultar sus fuentes.</p>}
         </DialogContent>
       </Dialog>
     </div>
   );
 }
+
 

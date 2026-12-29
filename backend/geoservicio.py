@@ -1,8 +1,5 @@
-"""GeoServicio: importador del HTML portátil y consulta territorial autenticada.
-
-El catálogo original de ~10MB se importa una vez desde la interfaz administrativa.
-Las altas y correcciones se guardan en una colección independiente del HTML.
-Las macrozonas de esas referencias se resuelven contra BASE_GENERAL.
+"""GeoServicio: catálogo Excel y consulta territorial autenticada.
+Las altas y correcciones manuales se conservan al actualizar el catálogo.
 """
 from __future__ import annotations
 
@@ -19,6 +16,8 @@ from zipfile import ZipFile, BadZipFile
 from xml.etree.ElementTree import ParseError
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import PatternFill, Font
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
@@ -27,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
-MAX_UPLOAD = 13 * 1024 * 1024
+MAX_UPLOAD = 15 * 1024 * 1024
 STOP = set("""DE DEL LA LAS EL LOS Y EN A AL CERCA POR FRENTE JUNTO UNIDAD EDUCATIVA EDUCATIVO COLEGIO ESCUELA INSTITUTO FISCAL PARTICULAR FISCOMISIONAL MUNICIPAL CENTRO COMERCIAL CC C MERCADO IGLESIA ESTADIO UNIVERSIDAD POLITECNICA BARRIO SECTOR CIUDADELA URBANIZACION PARROQUIA UE UEB""".split())
 CATEGORIES = [
     "Todos", "Barrios y sectores", "Escuelas y colegios", "Universidades",
@@ -120,35 +119,156 @@ def inferred_category(query):
 def route_summary(record, ambiguous=False, score=0):
     routes = record.get("routes") or []
     if (ambiguous or score < 70 or record.get("healthConflict")
-            or record.get("healthNewCanton") or record.get("identityConflict")
+            or record.get("healthNewCanton") or record.get("identityConflict") or record.get("catalogReview")
             or any("agrupado" in str(v).lower() for v in record.get("review") or [])):
         return {"state": "validar", "message": "Asignación pendiente de validación con el cliente y planificador"}
     unique = list({(r.get("cs"), r.get("macro"), r.get("type")): r for r in routes}.values())
-    if len(unique) != 1 or not unique[0].get("macro") or not unique[0].get("cs"):
-        return {"state": "validar", "message": "Sin equivalencia única de macrozona y centro de servicio"}
+    if len(unique) != 1 or not unique[0].get("macro"):
+        return {"state": "validar", "message": "Sin equivalencia única de macrozona"}
     r = unique[0]
     return {"state": "orientativa", "macro": r.get("macro"), "cs": r.get("cs"),
             "type": r.get("type"), "days": r.get("days") or [], "sla": r.get("sla"),
             "message": "Valida el barrio y las calles antes de preasignar la ruta."}
 
 
-def extract_portable_catalog(html):
-    match = re.search(
-        r'<script\b(?=[^>]*\bid=["\']geo-catalogo["\'])[^>]*>(.*?)</script\s*>',
-        html, flags=re.IGNORECASE | re.DOTALL,
-    )
-    if not match:
-        raise ValueError("El HTML no contiene el catálogo geo-catalogo de GeoServicio")
-    data = json.loads(match.group(1))
-    records, provinces = data.get("records"), data.get("provinces")
-    if not isinstance(records, list) or not isinstance(provinces, list):
-        raise ValueError("Catálogo incompleto: faltan registros o provincias")
-    if not records or not provinces or len(records) > 60000:
-        raise ValueError("Cantidad de registros inválida")
-    for item in records:
-        if not isinstance(item, dict) or not all(item.get(k) for k in ("p", "c", "name", "cat")):
-            raise ValueError("Referencia incompleta en el catálogo")
-    return data
+EXCEL_HEADERS = ["Provincia", "Ciudad", "Parroquia", "Referencia", "Macrozona",
+                 "Categoría", "Tipo de ruta", "Días de atención"]
+
+
+def semantic_identity(record):
+    return (*territorial_key(record), normalize(record.get("name")), record.get("cat"))
+
+
+def merge_route(routes, route):
+    key = (normalize(route.get("macro")), normalize(route.get("type")))
+    current = next((r for r in routes if (normalize(r.get("macro")), normalize(r.get("type"))) == key), None)
+    if current:
+        current["days"] = list(dict.fromkeys([*(current.get("days") or []), *(route.get("days") or [])]))
+    else:
+        routes.append(dict(route))
+
+
+def excel_warning(cell):
+    # The supplied format uses red for location conflicts and amber for route review.
+    color = getattr(getattr(cell, "fill", None), "fgColor", None)
+    rgb = str(color.rgb).upper()[-6:] if color and color.type == "rgb" else ""
+    if rgb == "FCE8E6":
+        return "red"
+    if rgb == "FFF0C2":
+        return "amber"
+    return ""
+
+
+def parse_excel_catalog(content):
+    with ZipFile(BytesIO(content)) as archive:
+        if sum(info.file_size for info in archive.infolist()) > 200 * 1024 * 1024:
+            raise ValueError("El Excel descomprimido supera el tamaño permitido")
+    wb = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    grouped, territories, provinces = {}, {}, {}
+    row_count = 0
+    try:
+        sheets = [s for s in wb if normalize(s.title) in ("BUSCADOR", "SIN MACROZONA", "SIN MACROZONAS")]
+        if not sheets:
+            raise ValueError("El Excel debe contener la hoja Buscador")
+        if not any(normalize(s.title) == "BUSCADOR" for s in sheets):
+            raise ValueError("Falta la hoja Buscador")
+        for sheet in sheets:
+            indexes = None
+            for line, cells in enumerate(sheet.iter_rows(max_col=20), 1):
+                values = [c.value for c in cells]
+                if indexes is None:
+                    headers = [normalize(v) for v in values]
+                    if all(normalize(h) in headers for h in EXCEL_HEADERS):
+                        indexes = [headers.index(normalize(h)) for h in EXCEL_HEADERS]
+                    elif line >= 30:
+                        raise ValueError(f"{sheet.title}: no se encontraron las ocho columnas requeridas")
+                    continue
+                values = [values[i] for i in indexes]
+                if not any(v is not None and str(v).strip() for v in values):
+                    continue
+                row_count += 1
+                if row_count > 60000:
+                    raise ValueError("El catálogo supera el máximo de 60.000 filas")
+                p, c, h, name, macro, category, kind, days = [str(v or "").strip() for v in values]
+                cat = next((v for v in CATEGORIES[1:] if normalize(v) == normalize(category)), None)
+                if not all(normalize(v) for v in (p, c, h, name)) or not cat or len(name) > 500:
+                    raise ValueError(f"{sheet.title}, fila {line}: ubicación, referencia o categoría inválida")
+                if macro and normalize(kind) not in ("URBANO", "FORANEO"):
+                    raise ValueError(f"{sheet.title}, fila {line}: tipo de ruta inválido")
+                if macro.startswith("#"):
+                    raise ValueError(f"{sheet.title}, fila {line}: macrozona con error de Excel")
+                key = tuple(map(normalize, (p, c, h)))
+                record_key = (*key, normalize(name), cat)
+                row = grouped.setdefault(record_key, {
+                    "p": key[0], "c": key[1], "h": key[2], "province": p, "canton": c, "parish": h,
+                    "name": name, "cat": cat, "sources": ["Base Excel"], "routes": [],
+                    "aliases": [], "codes": [], "urls": [], "review": [],
+                })
+                warning = excel_warning(cells[indexes[3]])
+                if warning == "red":
+                    row["identityConflict"] = True
+                    row["review"] = list(dict.fromkeys([*row["review"], "Validar ubicación (alerta roja del Excel)"]))
+                elif warning == "amber":
+                    row["catalogReview"] = True
+                    row["review"] = list(dict.fromkeys([*row["review"], "Confirmar territorio o macrozona (alerta amarilla del Excel)"]))
+                territory = territories.setdefault(key, {k: row[k] for k in ("p","c","h","province","canton","parish")})
+                territory.setdefault("routes", [])
+                if macro:
+                    route = {"macro": macro, "type": normalize(kind), "cs": None, "sla": None,
+                             "days": [v.strip() for v in re.split(r"[,;]", days) if v.strip()]}
+                    merge_route(row["routes"], route)
+                    merge_route(territory["routes"], route)
+                province = provinces.setdefault(key[0], {"id": key[0], "name": p, "cantons": {}})
+                province["cantons"].setdefault(key[1], {"id": key[1], "name": c, "count": 0})
+            if indexes is None:
+                raise ValueError(f"{sheet.title}: no se encontraron las ocho columnas requeridas")
+        if not grouped:
+            raise ValueError("El Excel no contiene referencias válidas")
+        for row in grouped.values():
+            provinces[row["p"]]["cantons"][row["c"]]["count"] += 1
+        for row in territories.values():
+            row["state"] = "ok" if len(row["routes"]) == 1 else "validar"
+            row["invalid"] = not bool(row["routes"])
+        records = list(grouped.values())
+        for row in records:
+            territory = territories[territorial_key(row)]
+            if len(territory["routes"]) > 1:
+                row["catalogReview"] = True
+                row["review"] = list(dict.fromkeys([*row["review"], "La parroquia tiene varias macrozonas en el Excel"]))
+        return {"records": records, "territories": list(territories.values()),
+                "provinces": [{**p,"cantons": list(p["cantons"].values())} for p in provinces.values()],
+                "meta": {"total": len(records), "sources": {"Base Excel": len(records)}, "rows": row_count}}
+    finally:
+        wb.close()
+
+
+def enrich_routes(routes, candidate_routes):
+    # CS and SLA are not columns in the user's eight-column format.
+    # Only copy values if the same macrozone and route type identify a single value.
+    for route in routes:
+        matches = [r for r in candidate_routes if normalize(r.get("macro")) == normalize(route.get("macro"))
+                   and normalize(r.get("type")) == normalize(route.get("type"))]
+        for field in ("cs", "sla"):
+            vals = {str(r[field]) for r in matches if r.get(field)}
+            if len(vals) == 1:
+                route[field] = vals.pop()
+
+
+def merge_excel_master(active, master):
+    if not active or active.get("format") != "xlsx":
+        return master
+    existing = {territorial_key(r): r for r in master.get("rows", [])}
+    rows = []
+    for row in active.get("territories", []):
+        row = {**row, "routes": [dict(r) for r in row["routes"]]}
+        old = existing.pop(territorial_key(row), None)
+        if old:
+            enrich_routes(row["routes"], old.get("routes", []))
+        rows.append(row)
+    # Keep territories from an explicitly supplied master that are not in the search Excel.
+    rows.extend(existing.values())
+    return {**master, "rows": rows, "loaded_at": active.get("loaded_at")}
+
 
 
 def territorial_key(record):
@@ -284,32 +404,38 @@ def excel_text(value):
 
 def build_catalog_workbook(records, territories):
     wb = Workbook(write_only=True)
-    ws = wb.create_sheet("Referencias")
-    ws.freeze_panes = "E2"
-    ws.append(["Provincia", "Cantón", "Referencia", "Parroquia", "Macrozona", "Centro de servicio",
-               "Tipo de ruta", "SLA", "Días de visita", "Categoría", "Origen", "Estado de asignación",
-               "Fuentes", "Otros nombres", "Observaciones", "Códigos", "Enlaces", "Fecha de modificación", "Asignaciones de origen"])
+    main = wb.create_sheet("Buscador")
+    pending = wb.create_sheet("Sin macrozona")
+    for ws in (main, pending):
+        ws.freeze_panes = "D2"
+        for letter, width in zip("ABCDEFGH", (20, 27, 29, 56, 42, 32, 16, 28)):
+            ws.column_dimensions[letter].width = width
+        header = []
+        for label in EXCEL_HEADERS:
+            cell = WriteOnlyCell(ws, value=label)
+            cell.font = Font(color="FFFFFF", bold=True)
+            cell.fill = PatternFill("solid", fgColor="0F766E")
+            header.append(cell)
+        ws.append(header)
     by_name = ambiguous_names(records)
-    repeated = duplicate_identities(records)
+    counts = {main.title: 1, pending.title: 1}
     for row in sorted(records, key=lambda r: (*territorial_key(r)[:2], normalize(r.get("name")), r["id"])):
-        route = route_summary(row, ambiguous=has_name_conflict(row, by_name), score=120)
-        ws.append([excel_text(v) for v in [
-            row.get("province"), row.get("canton"), row.get("name"), row.get("parish"),
-            route.get("macro"), route.get("cs"), route.get("type"), route.get("sla"),
-            ", ".join(route.get("days") or []), row.get("cat"), row.get("origin"),
-            route["state"], " · ".join(row.get("sources") or []), " · ".join(row.get("aliases") or []),
-            " · ".join([*(row.get("review") or []), route["message"], *([ "Nombre duplicado en la misma parroquia" ] if is_duplicate(row, repeated) else [])]),
-            " · ".join(map(str, row.get("codes") or [])), " · ".join(row.get("urls") or []),
-            row.get("updated_at"),
-            " · ".join(f"{r.get('macro', '')} / {r.get('cs', '')} / {r.get('type', '')}" for r in row.get("routes", [])),
-        ]])
-    ts = wb.create_sheet("BASE_GENERAL")
-    ts.append(["Provincia", "Cantón", "Parroquia", "Macrozona", "CS", "Tipo", "SLA", "Días", "Estado"])
-    for row in territories:
-        for route in row["routes"] or [{}]:
-            ts.append([excel_text(v) for v in [row["province"], row["canton"], row["parish"],
-                      route.get("macro"), route.get("cs"), route.get("type"), route.get("sla"),
-                      ", ".join(route.get("days") or []), row["state"]]])
+        red = has_name_conflict(row, by_name) or row.get("identityConflict") or row.get("healthConflict")
+        summary = route_summary(row, ambiguous=bool(red), score=120)
+        for route in row.get("routes") or [{}]:
+            ws = main if route.get("macro") else pending
+            values = [row.get("province"), row.get("canton"), row.get("parish"), row.get("name"),
+                      route.get("macro"), row.get("cat"), route.get("type"), ", ".join(route.get("days") or [])]
+            cells = [excel_text(v) for v in values]
+            if red or summary["state"] != "orientativa" or row.get("review"):
+                cell = WriteOnlyCell(ws, value=cells[3])
+                cell.fill = PatternFill("solid", fgColor="FCE8E6" if red else "FFF0C2")
+                cell.font = Font(color="9C2928" if red else "795512")
+                cells[3] = cell
+            ws.append(cells)
+            counts[ws.title] += 1
+    for ws in (main, pending):
+        ws.auto_filter.ref = f"A1:H{counts[ws.title]}"
     output = BytesIO()
     wb.save(output)
     output.seek(0)
@@ -343,8 +469,11 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
             raise HTTPException(403, "Solo administradores y líderes pueden crear o editar referencias")
         return user
 
-    async def current_master():
-        return await db.geoservicio_master.find_one({"_id": "activo"}) or {}
+    async def current_master(active=None):
+        if active is None:
+            active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
+        master = await db.geoservicio_master.find_one({"_id": "activo"}) or {}
+        return merge_excel_master(active, master)
 
     async def merged_records(active, master, p=None, c=None):
         query = {"version": active["version"]} if active else None
@@ -361,11 +490,16 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
         overridden = {r["original_id"] for r in overrides}
         manual_rows = await db.geoservicio_manuales.find(manual_query).to_list(None)
         records = []
+        manual_keys = {semantic_identity(r) for r in manual_rows}
         for record in originals:
             rid = reference_id(record)
-            if rid not in overridden:
+            if rid not in overridden and (not active or active.get("format") != "xlsx" or semantic_identity(record) not in manual_keys):
                 records.append({**record, "id": rid, "origin": "original"})
         territory_map = {territorial_key(row): row for row in master.get("rows", [])}
+        for record in records:
+            territory = territory_map.get(territorial_key(record))
+            if territory and active and active.get("format") == "xlsx":
+                enrich_routes(record.get("routes", []), territory.get("routes", []))
         for record in manual_rows:
             rid = record.pop("_id")
             record.pop("normalized_names", None)
@@ -377,14 +511,14 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
     @router.get("/catalogo")
     async def get_catalog(user=Depends(view_user)):
         active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
-        master = await current_master()
+        master = await current_master(active)
         manual_rows = await db.geoservicio_manuales.find({}, {
             "p": 1, "c": 1, "h": 1, "province": 1, "canton": 1, "original_id": 1}).to_list(None)
         provinces = merged_provinces((active or {}).get("provinces", []), master.get("rows", []), manual_rows)
-        # When edited originals still occur in the active HTML, they are replaced in the
+        # When edited originals still occur in the active catalog, they are replaced in the
         # visible catalog. Compute the exact count from the same merge used for export.
         total = (active or {}).get("total", 0) + len(manual_rows)
-        if active and any(r.get("original_id") for r in manual_rows):
+        if active and manual_rows:
             total = len(await merged_records(active, master))
         return {"configured": bool(active or master or manual_rows), "provinces": provinces,
                 "meta": (active or {}).get("meta"), "categories": CATEGORIES,
@@ -421,13 +555,13 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
 
     async def save_reference(payload, user, rid=None):
         active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
-        master = await current_master()
+        master = await current_master(active)
         key = tuple(map(normalize, (payload.provincia, payload.canton, payload.parroquia)))
         territory = next((row for row in master.get("rows", []) if territorial_key(row) == key), None)
         if not territory:
-            raise HTTPException(422, "La parroquia no existe en BASE_GENERAL para esta provincia y cantón")
+            raise HTTPException(422, "La parroquia no existe en el catálogo territorial para esta provincia y cantón")
         if territory["state"] != "ok":
-            raise HTTPException(409, "BASE_GENERAL no tiene una macrozona/CS/ruta inequívoca para esta parroquia. Solicita revisión al administrador.")
+            raise HTTPException(409, "El catálogo territorial no tiene una macrozona/ruta inequívoca para esta parroquia. Solicita revisión al administrador.")
         name = payload.referencia.strip()
         if not normalize(name) or payload.categoria not in CATEGORIES[1:]:
             raise HTTPException(422, "Escribe una referencia válida y selecciona su clasificación")
@@ -496,7 +630,7 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
     @router.get("/catalogo/descargar")
     async def download_catalog(user=Depends(view_user)):
         active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
-        master = await current_master()
+        master = await current_master(active)
         records = await merged_records(active, master)
         if not records:
             raise HTTPException(409, "No hay referencias en el catálogo vigente")
@@ -507,19 +641,42 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
 
     @router.post("/catalogo/importar")
     async def import_catalog(file: UploadFile = File(...), user=Depends(require_admin)):
-        if not (file.filename or "").lower().endswith(".html"):
-            raise HTTPException(422, "Selecciona el archivo HTML portátil original")
+        if not (file.filename or "").lower().endswith(".xlsx"):
+            raise HTTPException(422, "Selecciona un Excel .xlsx con la hoja Buscador")
         content = await file.read(MAX_UPLOAD + 1)
         if len(content) > MAX_UPLOAD:
-            raise HTTPException(413, "El archivo supera 13 MB")
-        try:
-            catalog = extract_portable_catalog(content.decode("utf-8-sig"))
-        except (UnicodeError, ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(422, str(exc))
+            raise HTTPException(413, "El archivo supera 15 MB")
         digest = hashlib.sha256(content).hexdigest()
         active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
-        if active and active.get("sha256") == digest:
-            return {"ok": True, "unchanged": True, "total": len(catalog["records"])}
+        if active and active.get("sha256") == digest and active.get("format") == "xlsx":
+            return {"ok": True, "unchanged": True, "total": active.get("total", 0)}
+        try:
+            catalog = await run_in_threadpool(parse_excel_catalog, content)
+        except (ValueError, OSError, BadZipFile, InvalidFileException, KeyError, ParseError) as exc:
+            raise HTTPException(422, f"No se pudo cargar el catálogo: {exc}")
+        previous = await db.geoservicio_referencias.find(
+            {"version": active["version"]}, {"_id": 0, "version": 0}).to_list(None) if active else []
+        old_by_identity = defaultdict(list)
+        known_routes = defaultdict(dict)
+        def remember_routes(record):
+            for route in record.get("routes", []):
+                key = tuple(normalize(route.get(k)) for k in ("macro", "type", "cs", "sla"))
+                known_routes[territorial_key(record)][key] = route
+        for r in previous:
+            old_by_identity[semantic_identity(r)].append(r)
+            remember_routes(r)
+        master = await current_master(active)
+        for r in master.get("rows", []):
+            remember_routes(r)
+        for row in catalog["records"]:
+            candidates = old_by_identity[semantic_identity(row)]
+            if len(candidates) == 1:
+                old = candidates[0]
+                for field in ("aliases", "codes", "urls"):
+                    row[field] = old.get(field) or []
+            enrich_routes(row["routes"], known_routes[territorial_key(row)].values())
+        for row in catalog["territories"]:
+            enrich_routes(row["routes"], known_routes[territorial_key(row)].values())
         version = str(uuid.uuid4())
         collection = db.geoservicio_referencias
         await collection.create_index([("version", 1), ("p", 1), ("c", 1)])
@@ -537,7 +694,8 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
             from pymongo import ReturnDocument
             await db.geoservicio_catalogo.find_one_and_update(
                 {"_id": "activo"},
-                {"$set": {"version": version, "sha256": digest,
+                {"$set": {"version": version, "sha256": digest, "format": "xlsx",
+                          "territories": catalog["territories"], "filename": file.filename,
                           "provinces": catalog["provinces"], "meta": catalog["meta"],
                           "loaded_at": datetime.now(timezone.utc).isoformat(),
                           "total": len(catalog["records"])}},
@@ -547,7 +705,7 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
             await collection.delete_many({"version": version})
             raise
         # Conservar versiones originales como historial, sin incluirlas en la búsqueda vigente.
-        # Las altas y ediciones manuales nunca se eliminan al activar otro HTML.
+        # Las altas y ediciones manuales nunca se eliminan al activar otro Excel.
         return {"ok": True, "unchanged": False, "total": len(catalog["records"]),
                 "provinces": len(catalog["provinces"])}
 
@@ -563,9 +721,9 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
             raise HTTPException(422, "Tipo de referencia no válido")
         limite = max(1, min(int(limite), 100))
         active = await db.geoservicio_catalogo.find_one({"_id": "activo"})
-        master = await current_master()
+        master = await current_master(active)
         if not active and not master:
-            raise HTTPException(409, "Carga primero el catálogo o BASE_GENERAL")
+            raise HTTPException(409, "Carga primero el catálogo Excel")
         provincia, canton = normalize(provincia), normalize(canton)
         docs = await merged_records(active, master, provincia, canton)
         query = normalize(q)
@@ -606,4 +764,5 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
                 "advisory": "Las referencias no confirman por sí solas la dirección del cliente."}
 
     return router
+
 
