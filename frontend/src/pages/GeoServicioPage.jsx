@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   ArrowLeft, Search, MapPinned, ExternalLink, Upload, AlertTriangle,
-  ChevronDown, CheckCircle2, FileDown, LogOut, Map, BookOpen,
+  ChevronDown, CheckCircle2, FileDown, LogOut, Map as MapIcon, BookOpen,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -606,7 +606,7 @@ export default function GeoServicioPage() {
                 <div className="text-xs text-neutral-500">Fuentes: {selectedSources.join(" · ")}</div>
                 <div className="flex flex-wrap gap-3">
                   <a href={mapUrl(chosenRecord.name, chosenRecord.province, chosenRecord.canton)} target="_blank" rel="noreferrer"
-                    className="text-sm underline text-blue-700 inline-flex items-center gap-1"><Map className="w-4 h-4"/> Ver en mapas</a>
+                    className="text-sm underline text-blue-700 inline-flex items-center gap-1"><MapIcon className="w-4 h-4"/> Ver en mapas</a>
                   {(chosenRecord.urls || []).map((url, idx) => safeHttp(url) &&
                     <a key={idx} href={safeHttp(url)} target="_blank" rel="noreferrer" className="text-sm underline text-blue-700 inline-flex items-center gap-1">
                       Fuente {idx + 1} <ExternalLink className="w-3 h-3"/>
