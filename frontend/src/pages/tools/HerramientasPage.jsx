@@ -73,7 +73,7 @@ export default function HerramientasPage() {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (!form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
+    if (!editing && !form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
     const payload = { ...form, valor: Number(form.valor || 0) };
     try {
       if (editing) {
