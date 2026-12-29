@@ -116,6 +116,7 @@ PERMISSION_RESOURCES = [
     {"key": "her_reporte_historico", "module": "Herramientas", "label": "Histórico", "editable": False},
     {"key": "her_historial_tecnico", "module": "Herramientas", "label": "Historial técnico", "editable": False},
     {"key": "her_bajas", "module": "Herramientas", "label": "Bajas", "editable": True},
+    {"key": "her_metrologia", "module": "Herramientas", "label": "Metrología", "editable": True},
     {"key": "gastos", "module": "Gastos", "label": "Acceso al módulo", "editable": False},
     {"key": "gas_dashboard", "module": "Gastos", "label": "Dashboard", "editable": False},
     {"key": "gas_alertas", "module": "Gastos", "label": "Alertas", "editable": False},
@@ -141,7 +142,7 @@ PERMISSION_RESOURCES = [
 ]
 # Recursos limitados a ciertos roles (para el resto no aplican y siempre quedan sin acceso)
 _ROLE_LIMITED = {r["key"]: set(r["roles"]) for r in PERMISSION_RESOURCES if r.get("roles")}
-MATRIX_ROLES = ["user", "coordinador", "lider", "tesorero", "gerente", "tecnico", "analista_tecnico"]
+MATRIX_ROLES = ["user", "coordinador", "lider", "bodeguero", "tesorero", "gerente", "tecnico", "analista_tecnico"]
 VEH_MODULE_RESOURCE = {
     "flota": "veh_flota", "seguros": "veh_seguros", "impuestos": "veh_impuestos",
     "talleres": "veh_talleres", "rutas": "veh_rutas", "multas": "veh_multas",
@@ -206,7 +207,7 @@ class LoginIn(BaseModel):
     username: str
     password: str
 
-ALLOWED_ROLES = ("admin", "user", "coordinador", "lider", "tesorero", "gerente", "tecnico", "analista_tecnico")
+ALLOWED_ROLES = ("admin", "user", "coordinador", "lider", "bodeguero", "tesorero", "gerente", "tecnico", "analista_tecnico")
 
 class UserCreate(BaseModel):
     username: Optional[str] = None
@@ -2605,6 +2606,109 @@ async def register_metrology_calibration(tool_id: str, payload: MetrologyCalibra
         "$set": {"metrologia_proxima_calibracion": next_date.isoformat()},
     })
     return {"ok": True, "registro": record, "metrologia_estado": _metrology_status({"metrologia_proxima_calibracion": next_date.isoformat()})}
+
+
+async def _tool_responsible_city(tool_id: str, techs: dict, warehouses: dict):
+    active = await db.tool_assignments.find({"tool_id": tool_id, "estado": "Vigente"},
+                                            {"_id": 0}).to_list(20)
+    for assignment in active:
+        technician_id = assignment.get("technician_id")
+        if technician_id and assignment.get("destination_type") != "warehouse":
+            return (techs.get(technician_id) or {}).get("ciudad")
+    for assignment in active:
+        if assignment.get("warehouse_id"):
+            return (warehouses.get(assignment["warehouse_id"]) or {}).get("ciudad")
+    return None
+
+
+async def _process_tool_expirations():
+    """Ejecutar diariamente: aviso interno 5..0; correo solo a partir del día siguiente."""
+    from datetime import date
+    today = datetime.now(timezone(timedelta(hours=-5))).date()
+    tools = await db.tools.find({"tiene_vencimiento": True}, {"_id": 0, "imagen_data": 0}).to_list(5000)
+    users = await db.users.find({"role": {"$in": ["lider", "bodeguero"]}},
+                                {"_id": 0}).to_list(5000)
+    technicians = {t["id"]: t for t in await db.tool_technicians.find({}, {"_id": 0}).to_list(5000)}
+    warehouses = {w["id"]: w for w in await db.tool_warehouses.find({}, {"_id": 0}).to_list(500)}
+    result = {"internas": 0, "correos": 0, "fallidos": 0}
+    for tool in tools:
+        due = _tool_due_date(tool.get("fecha_vencimiento"))
+        if not due:
+            continue
+        days = (due - today).days
+        if days > 5:
+            continue
+        city = await _tool_responsible_city(tool["id"], technicians, warehouses)
+        if not city:
+            continue
+        recipients = [u for u in users if _norm(u.get("ciudad")) == _norm(city)]
+        for recipient in recipients:
+            uid = recipient.get("id")
+            if not uid:
+                continue
+            event = f"{tool['id']}:{due.isoformat()}:{uid}"
+            if 0 <= days <= 5:
+                key = f"tool:pre:{event}"
+                existing = await db.tool_notifications.find_one({"_id": key})
+                if not existing:
+                    await db.tool_notifications.update_one({"_id": key}, {"$setOnInsert": {
+                        "user_id": uid, "tool_id": tool["id"], "tool_code": tool.get("tool_id"),
+                        "ciudad": city, "tipo": "Vencimiento próximo",
+                        "mensaje": f"La herramienta {tool.get('tool_id')} vence el {due.isoformat()}.",
+                        "fecha_vencimiento": due.isoformat(), "leida": False,
+                        "creada": datetime.now(timezone.utc).isoformat(),
+                    }}, upsert=True)
+                    result["internas"] += 1
+            elif days < 0 and recipient.get("email"):
+                key = f"tool:expired-email:{event}"
+                existing = await db.tool_expiry_emails.find_one({"_id": key})
+                if existing and existing.get("estado") == "enviado":
+                    continue
+                try:
+                    await _send_email(
+                        to=recipient["email"],
+                        subject=f"Herramienta vencida: {tool.get('tool_id')}",
+                        html=(f"<p>La herramienta <b>{escape(str(tool.get('tool_id') or ''))}</b> "
+                              f"asignada a la ciudad <b>{escape(str(city))}</b> "
+                              f"venció el <b>{due.isoformat()}</b>.</p>"
+                              f"<p>Revise el inventario en el módulo de Herramientas.</p>"),
+                    )
+                    await db.tool_expiry_emails.update_one({"_id": key}, {"$set": {
+                        "estado": "enviado", "enviado": datetime.now(timezone.utc).isoformat(),
+                    }}, upsert=True)
+                    result["correos"] += 1
+                except Exception:
+                    logging.exception("No se pudo notificar vencimiento de herramienta %s", tool.get("tool_id"))
+                    result["fallidos"] += 1
+    return result
+
+
+@api.post("/cron/herramientas-vencimiento")
+async def cron_tools_expiration(background_tasks: BackgroundTasks,
+                                authorization: Optional[str] = Header(None)):
+    import hmac
+    token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not hmac.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="No autorizado")
+    background_tasks.add_task(_process_tool_expirations)
+    return {"queued": True}
+
+
+@api.get("/tools/notificaciones")
+async def list_tool_notifications(user: dict = Depends(get_current_user)):
+    records = await db.tool_notifications.find({"user_id": user["id"]}, {"_id": 1, "user_id": 1,
+        "tool_code": 1, "ciudad": 1, "tipo": 1, "mensaje": 1, "fecha_vencimiento": 1,
+        "leida": 1, "creada": 1}).to_list(500)
+    return sorted(records, key=lambda r: r.get("creada", ""), reverse=True)
+
+
+@api.patch("/tools/notificaciones/{notification_id}/leer")
+async def mark_tool_notification_read(notification_id: str, user: dict = Depends(get_current_user)):
+    result = await db.tool_notifications.update_one({"_id": notification_id, "user_id": user["id"]},
+                                                    {"$set": {"leida": True}})
+    if not result.matched_count:
+        raise HTTPException(404, "Notificación no encontrada")
+    return {"ok": True}
 
 
 @api.get("/tools/technicians")
