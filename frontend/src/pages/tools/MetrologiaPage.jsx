@@ -50,6 +50,7 @@ export default function MetrologiaPage() {
   };
 
   const configured = Boolean(active?.metrologia_frecuencia && active?.metrologia_proxima_calibracion);
+  const configLocked = (configured && active?.metrologia_estado === "Atrasado") || (active?.metrologia_historial || []).length > 0;
   const saveConfig = async () => {
     if (!active || !frequency || !nextDate) return toast.error("Indica frecuencia y fecha de próxima calibración.");
     setSaving(true);
@@ -128,7 +129,7 @@ export default function MetrologiaPage() {
             <div className="space-y-2 border rounded-md p-3">
               <div className="font-semibold text-sm">Frecuencia y próxima calibración</div>
               <Label>Frecuencia *</Label>
-              <Select value={frequency} onValueChange={setFrequency} disabled={!editable || (configured && active?.metrologia_estado === "Atrasado")}>
+              <Select value={frequency} onValueChange={setFrequency} disabled={!editable || configLocked}>
                 <SelectTrigger><SelectValue placeholder="Seleccionar frecuencia" /></SelectTrigger>
                 <SelectContent>
                   {["Mensual", "Semestral", "Anual"].map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
@@ -136,8 +137,8 @@ export default function MetrologiaPage() {
               </Select>
               <Label>Próxima calibración *</Label>
               <Input type="date" value={nextDate} onChange={(e) => setNextDate(e.target.value)}
-                disabled={!editable || (configured && active?.metrologia_estado === "Atrasado")} />
-              {editable && <Button type="button" variant="outline" disabled={saving || (configured && active?.metrologia_estado === "Atrasado")} onClick={saveConfig}>Guardar configuración</Button>}
+                disabled={!editable || configLocked} />
+              {editable && <Button type="button" variant="outline" disabled={saving || configLocked} onClick={saveConfig}>Guardar configuración</Button>}
               {active?.metrologia_estado === "Atrasado" && <p className="text-sm text-red-700">Calibración atrasada: para renovar es obligatorio registrar fecha y certificado.</p>}
             </div>
             {configured && <div className="space-y-2 border rounded-md p-3">
