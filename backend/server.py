@@ -2208,6 +2208,7 @@ async def _shutdown():
 # ---- Tools module ----
 class ToolIn(BaseModel):
     marca: str
+    imagen_data: Optional[str] = None
     modelo: Optional[str] = None
     serie: Optional[str] = None
     descripcion: Optional[str] = None
@@ -2216,6 +2217,7 @@ class ToolIn(BaseModel):
 
 class ToolUpdate(BaseModel):
     marca: Optional[str] = None
+    imagen_data: Optional[str] = None
     modelo: Optional[str] = None
     serie: Optional[str] = None
     descripcion: Optional[str] = None
@@ -2389,13 +2391,41 @@ async def tools_bulk_import(file: UploadFile = File(...), user: dict = Depends(r
 
 
 
+def _validate_tool_image(value: Optional[str], required: bool = False) -> Optional[str]:
+    """Imagen de referencia JPEG/PNG/WEBP (data URI), tamaño acotado para MongoDB."""
+    import base64
+    import binascii
+    if not value:
+        if required:
+            raise HTTPException(status_code=422, detail="Adjunta una fotografía de la herramienta")
+        return None
+    match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})", value)
+    if not match or len(value) > 380000:
+        raise HTTPException(status_code=422, detail="Imagen inválida o demasiado grande (máximo 280 KB)")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(status_code=422, detail="Imagen codificada incorrectamente")
+    if len(raw) > 280000 or len(raw) < 20:
+        raise HTTPException(status_code=422, detail="Imagen fuera del tamaño permitido")
+    kind = match.group(1)
+    correct = ((kind == "jpeg" and raw.startswith(bytes.fromhex("ffd8ff"))) or
+               (kind == "png" and raw.startswith(bytes.fromhex("89504e470d0a1a0a"))) or
+               (kind == "webp" and raw[0:4] == b"RIFF" and raw[8:12] == b"WEBP"))
+    if not correct:
+        raise HTTPException(status_code=422, detail="El contenido no corresponde al formato de la imagen")
+    return value
+
+
 @api.post("/tools/tools")
 async def create_tool(payload: ToolIn, user: dict = Depends(get_current_user)):
     await _require_resource_edit("her_inventario", user)
+    image = _validate_tool_image(payload.imagen_data, required=True)
     doc = {
         "id": str(uuid.uuid4()),
         "tool_id": await _next_tool_code(),
         "marca": payload.marca.strip(),
+        "imagen_data": image,
         "modelo": (payload.modelo or "").strip() or None,
         "serie": (payload.serie or "").strip() or None,
         "descripcion": (payload.descripcion or "").strip() or None,
@@ -2415,6 +2445,8 @@ async def create_tool(payload: ToolIn, user: dict = Depends(get_current_user)):
 async def update_tool(tool_id: str, payload: ToolUpdate, user: dict = Depends(get_current_user)):
     await _require_resource_edit("her_inventario", user)
     update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None or k in ("modelo","serie","descripcion","fecha_compra")}
+    if "imagen_data" in update:
+        update["imagen_data"] = _validate_tool_image(update["imagen_data"], required=True)
     if "estado" in update and update["estado"] not in ("Activa", "Inactiva"):
         raise HTTPException(status_code=400, detail="Estado inválido")
     if not update:
@@ -3073,6 +3105,101 @@ async def current_technician_inventory_pdf(technician_id: str, user: dict = Depe
     from io import BytesIO
     code = re.sub(r"[^a-zA-Z0-9_-]", "_", str(tech.get("codigo") or technician_id))
     filename = f"inventario_vigente_{code}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    return StreamingResponse(BytesIO(pdf_bytes), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _build_city_current_inventory_pdf(ciudad: str, technicians: list, items: list, generated_by: str) -> bytes:
+    """Un PDF único con inventarios vigentes agrupados por técnico de la ciudad."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.units import inch
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+    from io import BytesIO
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter, topMargin=.55*inch,
+                            bottomMargin=.55*inch, leftMargin=.5*inch, rightMargin=.5*inch)
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="CityInventoryHeading", parent=styles["Heading1"], spaceAfter=12))
+    styles.add(ParagraphStyle(name="CityInventoryTech", parent=styles["Heading2"], spaceBefore=12, spaceAfter=7))
+    story = [
+        Paragraph("Inventario vigente de herramientas por ciudad", styles["CityInventoryHeading"]),
+        Paragraph(f"<b>Ciudad:</b> {escape(str(ciudad))} · <b>Emisión:</b> "
+                  f"{datetime.now().strftime('%Y-%m-%d %H:%M')} · "
+                  f"<b>Generado por:</b> {escape(str(generated_by or 'Sistema'))}", styles["Normal"]),
+        Spacer(1, 12),
+    ]
+    by_tech = {}
+    for item in items:
+        by_tech.setdefault(item.get("technician_id"), []).append(item)
+    grand_total = 0.0
+    for tech in sorted(technicians, key=lambda t: (str(t.get("apellido") or ""), str(t.get("nombre") or ""))):
+        person_items = by_tech.get(tech.get("id"), [])
+        person_total = sum(float(i.get("tool_valor") or 0) for i in person_items)
+        grand_total += person_total
+        name = f"{tech.get('nombre') or ''} {tech.get('apellido') or ''}".strip()
+        rows = [["ID", "Marca", "Modelo", "Serie", "Asignación", "Valor"]]
+        for item in person_items:
+            rows.append([
+                str(item.get("tool_code") or "-")[:15],
+                str(item.get("tool_marca") or "-")[:17],
+                str(item.get("tool_modelo") or "-")[:18],
+                str(item.get("tool_serie") or "-")[:18],
+                str(item.get("fecha_asignacion") or "-")[:10],
+                f"${float(item.get('tool_valor') or 0):,.2f}",
+            ])
+        if not person_items:
+            rows.append(["Sin herramientas vigentes", "", "", "", "", ""])
+        rows.append(["TOTAL TÉCNICO", "", "", "", str(len(person_items)), f"${person_total:,.2f}"])
+        table = Table(rows, repeatRows=1, colWidths=[1*inch, 1.05*inch, 1.15*inch, 1.15*inch, 1.15*inch, .85*inch])
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#111827")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#E5E7EB")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (-1, 1), (-1, -1), "RIGHT"),
+            ("SPAN", (0, -1), (3, -1)),
+        ]))
+        heading = Paragraph(f"{escape(name)} · {escape(str(tech.get('codigo') or '-'))}",
+                            styles["CityInventoryTech"])
+        story.append(KeepTogether([heading, table]))
+    story.append(Spacer(1, 16))
+    story.append(Paragraph(
+        f"<b>RESUMEN CIUDAD:</b> {len(technicians)} técnicos · {len(items)} herramientas vigentes · "
+        f"<b>Valor total: ${grand_total:,.2f}</b>", styles["Normal"]))
+    doc.build(story)
+    pdf_bytes = buf.getvalue()
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("No se generó un PDF válido")
+    return pdf_bytes
+
+
+@api.get("/tools/reports/current/city/pdf")
+async def current_city_inventory_pdf(ciudad: str, user: dict = Depends(get_current_user)):
+    city = ciudad.strip()
+    if not city or len(city) > 100:
+        raise HTTPException(status_code=400, detail="Seleccione una ciudad válida")
+    all_technicians = await db.tool_technicians.find({}, {"_id": 0}).to_list(5000)
+    city_technicians = [t for t in all_technicians if _norm(t.get("ciudad")) == _norm(city)]
+    if not city_technicians:
+        raise HTTPException(status_code=404, detail="No hay técnicos asociados a esta ciudad")
+    assigned = await report_current(ciudad=city, user=user)
+    allowed_ids = {t.get("id") for t in city_technicians}
+    assigned = [a for a in assigned if a.get("technician_id") in allowed_ids]
+    creator = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    name = (creator.get("name") if creator else None) or user.get("username") or "Sistema"
+    try:
+        pdf_bytes = _build_city_current_inventory_pdf(city, city_technicians, assigned, name)
+    except Exception:
+        logging.exception("Error generando inventario por ciudad %s", city)
+        raise HTTPException(status_code=503, detail="No se pudo generar el PDF de inventario por ciudad")
+    from io import BytesIO
+    code = re.sub(r"[^A-Za-z0-9_-]", "_", city.upper())
+    filename = f"inventario_tecnicos_{code}_{datetime.now().strftime('%Y%m%d')}.pdf"
     return StreamingResponse(BytesIO(pdf_bytes), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
