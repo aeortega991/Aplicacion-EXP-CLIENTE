@@ -210,6 +210,47 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TL-0002", content)
         self.assertIn("7.00", content)
 
+    def test_tool_image_validation(self):
+        import base64
+        from typing import Optional
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_validate_tool_image")
+        namespace = {"Optional": Optional, "re": __import__("re"), "HTTPException": HTTPException}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
+                     "server.py", "exec"), namespace)
+        verify = namespace["_validate_tool_image"]
+        sample = b"\\xff\\xd8\\xff" + b"x" * 100
+        good = "data:image/jpeg;base64," + base64.b64encode(sample).decode()
+        self.assertEqual(verify(good, required=True), good)
+        for invalid in (None, "data:text/html;base64,PGgxPg==",
+                        "data:image/jpeg;base64,SGVsbG8=", "data:image/jpeg;base64,%%"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(HTTPException):
+                    verify(invalid, required=True)
+
+    def test_city_inventory_pdf_multiple_technicians_and_pages(self):
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)
+                    and n.name == "_build_city_current_inventory_pdf")
+        namespace = {"datetime": datetime, "escape": escape}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
+                     "server.py", "exec"), namespace)
+        techs = [
+            {"id": "a", "nombre": "Ana", "apellido": "Prueba", "codigo": "1001", "ciudad": "AMBATO"},
+            {"id": "b", "nombre": "Beto", "apellido": "Prueba", "codigo": "1002", "ciudad": "AMBATO"},
+            {"id": "c", "nombre": "Carla", "apellido": "Prueba", "codigo": "1003", "ciudad": "AMBATO"},
+        ]
+        items = [
+            {"technician_id": "a" if i % 2 else "b", "tool_code": f"TL-{i:04d}",
+             "tool_marca": "ACME", "tool_modelo": "Modelo", "tool_serie": f"S{i}",
+             "fecha_asignacion": "2026-11-28", "tool_valor": 5}
+            for i in range(70)
+        ]
+        result = namespace["_build_city_current_inventory_pdf"]("AMBATO", techs, items, "Usuario")
+        self.assertTrue(result.startswith(b"%PDF-"))
+        self.assertGreater(len(result), 1200)
+
     def test_real_reportlab_generates_warehouse_inventory_pdf(self):
         source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
         node = next(n for n in ast.parse(source).body
