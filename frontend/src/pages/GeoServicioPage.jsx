@@ -45,6 +45,239 @@ const downloadCsv = (rows, filename) => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
+function GeoCatalogManager({ catalog, user, chosenRecord, province, canton, query, category, onChanged }) {
+  const canEdit = Boolean(catalog?.can_edit);
+  const [territories, setTerritories] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ provincia: "", canton: "", parroquia: "", referencia: "", categoria: "Otros lugares", aliases: "" });
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState("");
+  const [masterBusy, setMasterBusy] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState(false);
+
+  const loadTerritories = async () => {
+    const { data } = await api.get("/geoservicio/territorios");
+    setTerritories(data);
+    return data;
+  };
+  useEffect(() => {
+    if (canEdit) loadTerritories().catch((error) => toast.error(formatApiError(error)));
+  }, [canEdit, catalog?.master_configured]);
+
+  const start = async (record = null) => {
+    setErrorText("");
+    try {
+      const master = await loadTerritories();
+      if (!master.configured) {
+        toast.error("Un administrador debe cargar BASE_GENERAL antes de registrar referencias.");
+        return;
+      }
+      const rows = master.rows || [];
+      const p = record?.p || province || "";
+      const c = record?.c || canton || "";
+      const h = record?.h || "";
+      const validP = rows.some((r) => r.p === p);
+      const validC = validP && rows.some((r) => r.p === p && r.c === c);
+      const validH = validC && rows.some((r) => r.p === p && r.c === c && r.h === h);
+      setEditing(record?.id || null);
+      setForm({
+        provincia: validP ? p : "", canton: validC ? c : "", parroquia: validH ? h : "",
+        referencia: record?.name || query || "",
+        categoria: record?.cat || (category !== "Todos" ? category : "Otros lugares"),
+        aliases: (record?.aliases || []).join("\n"),
+      });
+      setOpen(true);
+    } catch (error) { toast.error(formatApiError(error)); }
+  };
+  const options = (rows, key, label) => Array.from(new Map(rows.map((r) => [r[key], r[label]])).entries())
+    .sort((a, b) => a[1].localeCompare(b[1], "es"));
+  const rows = territories?.rows || [];
+  const provinceOptions = options(rows, "p", "province");
+  const cantonRows = rows.filter((r) => r.p === form.provincia);
+  const cantonOptions = options(cantonRows, "c", "canton");
+  const parishRows = cantonRows.filter((r) => r.c === form.canton);
+  const selected = parishRows.find((r) => r.h === form.parroquia);
+  const route = selected?.state === "ok" ? selected.routes[0] : null;
+  const update = (key, value) => {
+    setErrorText("");
+    setForm((prev) => ({
+      ...prev, [key]: value,
+      ...(key === "provincia" ? { canton: "", parroquia: "" } : {}),
+      ...(key === "canton" ? { parroquia: "" } : {}),
+    }));
+  };
+  const save = async (event) => {
+    event.preventDefault();
+    if (!route || !form.referencia.trim()) return;
+    setBusy(true); setErrorText("");
+    try {
+      const payload = { ...form, aliases: form.aliases.split("\n").map((a) => a.trim()).filter(Boolean) };
+      if (editing) await api.put(`/geoservicio/referencias/${encodeURIComponent(editing)}`, payload);
+      else await api.post("/geoservicio/referencias", payload);
+      toast.success(editing ? "Referencia actualizada" : "Referencia registrada");
+      setOpen(false);
+      await onChanged();
+    } catch (error) { setErrorText(formatApiError(error)); }
+    finally { setBusy(false); }
+  };
+  const uploadMaster = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/\.xlsx$/i.test(file.name) || file.size > 15 * 1024 * 1024) {
+      toast.error("Selecciona el Excel original .xlsx (máximo 15 MB)."); return;
+    }
+    if (!window.confirm("Actualizar BASE_GENERAL recalculará las macrozonas de referencias nuevas y editadas. No se eliminará ninguna referencia. ¿Continuar?")) return;
+    setMasterBusy(true);
+    try {
+      const body = new FormData(); body.append("file", file);
+      const { data } = await api.post("/geoservicio/territorios/importar", body, {
+        headers: { "Content-Type": "multipart/form-data" }, timeout: 120000,
+      });
+      toast.success(`BASE_GENERAL cargada: ${number(data.total)} parroquias`);
+      if (data.conflicts || data.skipped?.length) {
+        toast.warning(`${data.conflicts} asignaciones pendientes y ${data.skipped?.length || 0} filas incompletas. Revisa el maestro.`);
+      }
+      await loadTerritories();
+      await onChanged();
+    } catch (error) { toast.error(formatApiError(error)); }
+    finally { setMasterBusy(false); }
+  };
+  const download = async () => {
+    setDownloadBusy(true);
+    try {
+      const { data } = await api.get("/geoservicio/catalogo/descargar", { responseType: "blob", timeout: 120000 });
+      if (!(data instanceof Blob) || !(await data.slice(0, 2).text()).startsWith("PK")) throw new Error("El servidor no devolvió un Excel válido");
+      const url = URL.createObjectURL(data);
+      const a = document.createElement("a");
+      a.href = url; a.download = "GeoServicio_Catalogo_Vigente.xlsx";
+      document.body.appendChild(a); a.click(); a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { toast.error(formatApiError(error)); }
+    finally { setDownloadBusy(false); }
+  };
+  const selectClass = "w-full border border-neutral-300 bg-white rounded-md p-2 text-sm";
+  return (
+    <>
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap justify-between gap-3 items-start">
+          <div>
+            <h2 className="font-semibold">Catálogo de referencias</h2>
+            <p className="text-xs text-neutral-500 mt-1">
+              {number(catalog?.total)} referencias vigentes · {number(catalog?.manual_count)} nuevas o editadas
+            </p>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <Button variant="outline" onClick={download} disabled={!catalog?.total || downloadBusy}>
+              <FileDown className="w-4 h-4 mr-2"/>{downloadBusy ? "Preparando Excel…" : "Descargar catálogo"}
+            </Button>
+            {canEdit && (
+              <>
+                <Button onClick={() => start()} disabled={!catalog?.master_configured} className="bg-teal-700 hover:bg-teal-800">
+                  Nueva referencia
+                </Button>
+                <Button variant="outline" onClick={() => start(chosenRecord)} disabled={!chosenRecord?.id || !catalog?.master_configured}>
+                  Editar seleccionada
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+        {canEdit && (
+          <div className="flex flex-wrap gap-3 items-center border-t pt-3">
+            <div className="flex-1 min-w-48">
+              <p className="text-sm font-medium">Maestro territorial (BASE_GENERAL)</p>
+              <p className="text-xs text-neutral-500">
+                {catalog?.master_configured ? `${number(territories?.rows?.length)} parroquias · ${number(territories?.conflicts)} pendientes de validación` : "Pendiente de carga. Se necesita para crear o editar referencias."}
+              </p>
+              {!!territories?.skipped?.length && (
+                <p className="text-xs text-amber-800 mt-1">Filas incompletas omitidas: {territories.skipped.join(", ")}.</p>
+              )}
+              {!!territories?.conflicts && (
+                <details className="text-xs mt-1 text-amber-900">
+                  <summary className="cursor-pointer">Ver territorios en conflicto</summary>
+                  <ul className="list-disc pl-4 mt-1">
+                    {rows.filter((r) => r.state !== "ok").map((r) => (
+                      <li key={`${r.p}-${r.c}-${r.h}`}>{r.province} / {r.canton} / {r.parish}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+            {user?.role === "admin" && (
+              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${masterBusy ? "opacity-50 pointer-events-none" : ""}`}>
+                <Upload className="w-4 h-4"/>{masterBusy ? "Cargando Excel…" : "Importar BASE_GENERAL"}
+                <input type="file" accept=".xlsx" className="sr-only" disabled={masterBusy} onChange={uploadMaster}/>
+              </label>
+            )}
+          </div>
+        )}
+      </Card>
+      <Dialog open={open} onOpenChange={(value) => { if (!busy) setOpen(value); }}>
+        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{editing ? "Editar referencia" : "Nueva referencia"}</DialogTitle>
+            <DialogDescription>La macrozona se obtiene automáticamente de BASE_GENERAL.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={save} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-sm font-medium">Provincia
+                <select required className={selectClass} value={form.provincia} onChange={(e) => update("provincia", e.target.value)}>
+                  <option value="">Selecciona provincia</option>
+                  {provinceOptions.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium">Cantón
+                <select required className={selectClass} disabled={!form.provincia} value={form.canton} onChange={(e) => update("canton", e.target.value)}>
+                  <option value="">Selecciona cantón</option>
+                  {cantonOptions.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium sm:col-span-2">Referencia
+                <Input required maxLength={200} value={form.referencia} onChange={(e) => update("referencia", e.target.value)}
+                  placeholder="Ej.: Barrio Los Tilos"/>
+              </label>
+              <label className="text-sm font-medium">Parroquia
+                <select required className={selectClass} disabled={!form.canton} value={form.parroquia} onChange={(e) => update("parroquia", e.target.value)}>
+                  <option value="">Selecciona parroquia</option>
+                  {parishRows.map((r) => <option key={r.h} value={r.h}>{r.parish}{r.state !== "ok" ? " (validar)" : ""}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium">Tipo de referencia
+                <select required className={selectClass} value={form.categoria} onChange={(e) => update("categoria", e.target.value)}>
+                  {categories.slice(1).map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </label>
+            </div>
+            <label className="text-sm font-medium block">Otros nombres (opcional)
+              <textarea className={selectClass} rows={2} value={form.aliases}
+                onChange={(e) => update("aliases", e.target.value)} placeholder="Un nombre alternativo por línea"/>
+            </label>
+            {route ? (
+              <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 text-sm">
+                <div className="text-xs text-teal-800">Asignación desde BASE_GENERAL</div>
+                <div className="font-semibold mt-1">{route.macro}</div>
+                <div>CS {route.cs} · {route.type} {route.sla ? `· ${route.sla}` : ""}</div>
+                {!!route.days.length && <p className="text-xs mt-1">Días de visita: {route.days.join(", ")}</p>}
+              </div>
+            ) : selected ? (
+              <div className="rounded-lg bg-amber-50 border border-amber-300 p-3 text-sm text-amber-900">
+                Esta parroquia tiene una asignación incompleta o en conflicto en BASE_GENERAL. Solicita su revisión antes de guardar.
+              </div>
+            ) : null}
+            {errorText && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-800">{errorText}</div>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>Cancelar</Button>
+              <Button type="submit" disabled={busy || !route || !form.referencia.trim()}>{busy ? "Guardando…" : "Guardar referencia"}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export default function GeoServicioPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -144,7 +377,7 @@ export default function GeoServicioPage() {
       toast.error("Selecciona el HTML portátil original (máximo 13 MB).");
       return;
     }
-    if (!window.confirm("Importar el catálogo GeoServicio reemplazará la versión activa después de validar todos los registros. ¿Continuar?")) return;
+    if (!window.confirm("Actualizar el catálogo HTML reemplazará la versión original activa, conservando las referencias nuevas o editadas. ¿Continuar?")) return;
     setImporting(true);
     try {
       const form = new FormData(); form.append("file", file);
@@ -162,7 +395,7 @@ export default function GeoServicioPage() {
   const chosenRecord = chosen?.record;
   const selectedRoute = chosen?.route;
   const externalOnly = chosenRecord && !(chosenRecord.sources || []).some((s) =>
-    s === "Base REFERENCIAS" || s === "Base territorial");
+    s === "Base REFERENCIAS" || s === "Base territorial" || s === "Registro manual");
   const reviewFlag = Boolean(chosenRecord?.healthConflict || chosenRecord?.identityConflict ||
     chosenRecord?.healthNewCanton || (chosenRecord?.review || []).length);
   const statusRoute = selectedRoute?.state === "orientativa";
@@ -206,7 +439,7 @@ export default function GeoServicioPage() {
           </div>
           <Card className="p-4 min-w-[210px]">
             <div className="text-xs text-neutral-500">Catálogo {catalog?.configured ? "disponible" : "pendiente"}</div>
-            <div className="text-3xl font-bold mt-1">{catalog?.configured ? number(catalog.meta?.total) : "—"}</div>
+            <div className="text-3xl font-bold mt-1">{catalog?.configured ? number(catalog.total) : "—"}</div>
             <div className="text-xs text-neutral-500">referencias y territorios consultables</div>
             <div className="text-xs text-neutral-500 mt-1">
               {catalog?.configured ? `${catalog.provinces.length} provincias · ${catalog.provinces.reduce((sum, p) => sum + p.cantons.length, 0)} cantones` : "Importa el HTML original"}
@@ -214,7 +447,7 @@ export default function GeoServicioPage() {
           </Card>
         </div>
 
-        {!catalog?.configured && (
+        {!catalog?.original_configured && (
           <Card className="p-5 border-amber-300 bg-amber-50">
             <h2 className="font-bold">Catálogo inicial pendiente</h2>
             <p className="text-sm mt-1">Para preservar todas las referencias verificadas, un administrador debe importar una vez el archivo GeoServicio_Consulta_Parroquias_Portable.html.</p>
@@ -225,7 +458,7 @@ export default function GeoServicioPage() {
             <Upload className="w-5 h-5 text-teal-700"/>
             <div className="flex-1 min-w-48">
               <div className="text-sm font-medium">Administrar catálogo territorial</div>
-              <p className="text-xs text-neutral-500">Importar o actualizar desde el HTML original, conservando las advertencias y equivalencias auditadas.</p>
+              <p className="text-xs text-neutral-500">Importar o actualizar desde el HTML original sin eliminar altas ni correcciones manuales.</p>
             </div>
             <label className={`inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#102c44] text-white px-3 py-2 text-sm ${importing ? "opacity-50 pointer-events-none" : ""}`}>
               <Upload className="w-4 h-4"/>{importing ? "Importando…" : "Importar HTML"}
@@ -233,6 +466,10 @@ export default function GeoServicioPage() {
             </label>
           </Card>
         )}
+
+        <GeoCatalogManager catalog={catalog} user={user} chosenRecord={chosenRecord}
+          province={province} canton={canton} query={query} category={category}
+          onChanged={async () => { await loadCatalog(); setRefresh((v) => v + 1); }}/>
 
         <Card className="p-4 sm:p-6 space-y-4">
           <div className="flex justify-between items-center">
@@ -296,7 +533,7 @@ export default function GeoServicioPage() {
                 {results.length ? (
                   <div className="space-y-2 max-h-[620px] overflow-y-auto">
                     {results.slice(0, showCount).map((match, idx) => (
-                      <button key={idx} type="button" onClick={() => setChosen(match)}
+                      <button key={match.record.id || idx} type="button" onClick={() => setChosen(match)}
                         className={`w-full rounded-lg p-3 border text-left hover:border-teal-600 ${chosen === match ? "bg-teal-50 border-teal-600" : "bg-white border-neutral-200"}`}>
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-semibold text-sm">{match.record.name}</div>
@@ -306,6 +543,7 @@ export default function GeoServicioPage() {
                         <div className="text-xs mt-1 text-slate-700">
                           Parroquia: <b>{match.record.parish}</b>
                         </div>
+                        {match.duplicate && <div className="text-xs text-amber-800 mt-1">Nombre duplicado en la misma parroquia</div>}
                         {match.record.healthConflict || match.record.identityConflict || match.ambiguous ? (
                           <div className="text-xs text-amber-800 mt-1">Ubicación por confirmar</div>
                         ) : null}
@@ -337,7 +575,7 @@ export default function GeoServicioPage() {
                 <div className="space-y-1">
                   <div className="text-xs text-neutral-500">Referencia seleccionada</div>
                   <div className="font-bold text-xl">{chosenRecord.name}</div>
-                  <div className="text-xs text-neutral-500">{chosenRecord.cat} · {chosen.kind}</div>
+                  <div className="text-xs text-neutral-500">{chosenRecord.cat} · {chosen.kind}{chosenRecord.origin === "nueva" ? " · Nueva" : chosenRecord.origin === "editada" ? " · Editada" : ""}</div>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div><div className="text-xs text-neutral-500">Provincia</div><b>{chosenRecord.province}</b></div>
@@ -350,12 +588,14 @@ export default function GeoServicioPage() {
                     <>
                       <div className="font-bold">{selectedRoute.macro || "Sin definir"}</div>
                       <div className="text-sm mt-1">CS {selectedRoute.cs || "—"} · {selectedRoute.type === "FORANEO" ? "Foráneo" : selectedRoute.type === "URBANO" ? "Urbano" : (selectedRoute.type || "Sin tipo")}</div>
+                      {selectedRoute.sla && <div className="text-xs mt-1">SLA: {selectedRoute.sla}</div>}
                       {!!selectedRoute.days?.length && <div className="text-xs mt-1">Días de visita: {selectedRoute.days.join(", ")}</div>}
                     </>
                   ) : <div className="font-semibold text-amber-900">Asignación pendiente de validación</div>}
                   <p className="text-xs mt-2 text-neutral-600">{selectedRoute?.message}</p>
                 </div>
-                {(reviewFlag || chosen.ambiguous || chosen.score < 70 || externalOnly) &&
+                {chosen.duplicate && <div className="text-xs text-amber-800">Hay otra referencia con el mismo nombre en esta parroquia.</div>}
+                {(reviewFlag || chosen.ambiguous || (chosen.score < 70 && query) || externalOnly) &&
                   <div className="border border-amber-300 bg-amber-50 p-3 rounded text-sm text-amber-900">
                     <AlertTriangle className="inline w-4 h-4 mr-1"/>
                     La referencia puede corresponder a otra parroquia o necesita confirmación en campo.
@@ -390,7 +630,7 @@ export default function GeoServicioPage() {
           </DialogHeader>
           {catalog?.meta ? (
             <div className="space-y-4 text-sm">
-              <div><b>{number(catalog.meta.total)} referencias</b> · {catalog.provinces.length} provincias · 223 cantones</div>
+              <div><b>{number(catalog.meta.total)} referencias</b> · {catalog.provinces.length} provincias · {catalog.provinces.reduce((sum, p) => sum + p.cantons.length, 0)} cantones</div>
               <div className="space-y-2">
                 {Object.entries(catalog.meta.sources || {}).map(([name, count]) =>
                   <div key={name} className="flex justify-between gap-3 border-b pb-1">
@@ -416,3 +656,4 @@ export default function GeoServicioPage() {
     </div>
   );
 }
+
