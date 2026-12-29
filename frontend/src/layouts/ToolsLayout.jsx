@@ -82,6 +82,11 @@ export default function ToolsLayout() {
               <UserRound className="w-4 h-4" /> <span>Historial técnico</span>
             </NavLink>
           )}
+          {["lider", "bodeguero"].includes(user?.role) && (
+            <NavLink to="/herramientas/notificaciones" className={navClass} data-testid="nav-tool-notifications">
+              <Bell className="w-4 h-4" /> <span>Notificaciones</span>
+            </NavLink>
+          )}
           {can("her_metrologia") && (
             <NavLink to="/herramientas/metrologia" className={navClass} data-testid="nav-metrologia">
               <FlaskConical className="w-4 h-4" /> <span>Metrología</span>
