@@ -242,7 +242,7 @@ def parse_excel_catalog(content):
         wb.close()
 
 
-def enrich_routes(routes, candidate_routes):
+def enrich_routes(routes, candidate_routes, *, clear_missing=False):
     # CS and SLA are not columns in the user's eight-column format.
     # Only copy values if the same macrozone and route type identify a single value.
     for route in routes:
@@ -252,6 +252,8 @@ def enrich_routes(routes, candidate_routes):
             vals = {str(r[field]) for r in matches if r.get(field)}
             if len(vals) == 1:
                 route[field] = vals.pop()
+            elif len(vals) > 1 or (clear_missing and matches):
+                route[field] = None
 
 
 def merge_excel_master(active, master):
@@ -499,7 +501,7 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
         for record in records:
             territory = territory_map.get(territorial_key(record))
             if territory and active and active.get("format") == "xlsx":
-                enrich_routes(record.get("routes", []), territory.get("routes", []))
+                enrich_routes(record.get("routes", []), territory.get("routes", []), clear_missing=True)
         for record in manual_rows:
             rid = record.pop("_id")
             record.pop("normalized_names", None)
@@ -517,11 +519,18 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
         provinces = merged_provinces((active or {}).get("provinces", []), master.get("rows", []), manual_rows)
         # When edited originals still occur in the active catalog, they are replaced in the
         # visible catalog. Compute the exact count from the same merge used for export.
-        total = (active or {}).get("total", 0) + len(manual_rows)
+        original_total = (active or {}).get("total")
+        if not isinstance(original_total, int):
+            original_total = await db.geoservicio_referencias.count_documents(
+                {"version": active["version"]}) if active else 0
+        total = original_total + len(manual_rows)
         if active and manual_rows:
             total = len(await merged_records(active, master))
+        # Catalogs loaded before metadata was required remain consultable.
+        raw_meta = (active or {}).get("meta")
+        meta = {**(raw_meta if isinstance(raw_meta, dict) else {}), "total": original_total} if active else None
         return {"configured": bool(active or master or manual_rows), "provinces": provinces,
-                "meta": (active or {}).get("meta"), "categories": CATEGORIES,
+                "meta": meta, "categories": CATEGORIES,
                 "loaded_at": (active or {}).get("loaded_at"), "total": total,
                 "original_configured": bool(active),
                 "master_configured": bool(master),
@@ -764,5 +773,6 @@ def create_geoservicio_router(db, get_current_user: Callable, require_admin: Cal
                 "advisory": "Las referencias no confirman por sí solas la dirección del cliente."}
 
     return router
+
 
 

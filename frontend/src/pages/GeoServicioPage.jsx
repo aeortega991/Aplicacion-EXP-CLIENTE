@@ -318,13 +318,15 @@ export default function GeoServicioPage() {
     searchKeyRef.current = JSON.stringify([province, canton, query, category, similar, refresh]);
     setChosen(null);
     setShowCount(22);
+    // Never leave results from the previous canton or query available for selection.
+    setResults([]); setTotal(0); setHasSimilar(false); setAmbiguous(false);
     if (!province || !canton || !catalog?.configured) {
-      setResults([]); setTotal(0); setHasSimilar(false); setAmbiguous(false);
+      setLoading(false);
       return;
     }
+    setLoading(true);
     let valid = true;
     const run = async () => {
-      setLoading(true);
       try {
         const { data } = await api.get("/geoservicio/buscar", {
           params: { provincia: province, canton, q: query, categoria: category, similares: similar, limite: 100, offset: 0 }
@@ -432,7 +434,7 @@ export default function GeoServicioPage() {
           </div>
           <div className="flex gap-2 items-center flex-wrap">
             <a href="#geo-catalogo" onClick={() => { const panel = document.getElementById("geo-catalogo"); if (panel) panel.open = true; }} className="text-sm text-white underline">Catálogo</a>
-            <Button variant="outline" className="text-slate-900" onClick={() => setSourcesOpen(true)}>
+            <Button variant="outline" className="bg-white text-[#102c44] border-white hover:bg-teal-50 hover:text-[#102c44]" onClick={() => setSourcesOpen(true)}>
               <BookOpen className="w-4 h-4 mr-2" /> Fuentes y cobertura
             </Button>
             <Button variant="ghost" className="text-white hover:text-slate-900"
@@ -517,7 +519,7 @@ export default function GeoServicioPage() {
           <Card className="p-4 sm:p-5 space-y-3 min-h-[290px] shadow-sm">
             <div className="flex flex-wrap justify-between gap-2 items-center">
               <div><h2 className="font-semibold text-lg text-[#102c44]">Referencias encontradas</h2><p className="text-xs text-slate-500">Selecciona la referencia correcta para ver la parroquia.</p></div>
-              <Badge variant="secondary">{loading ? "Buscando…" : `${number(total)} resultados`}</Badge>
+              <Badge variant="secondary">{loading ? "Buscando…" : `${number(total)} ${total === 1 ? "resultado" : "resultados"}`}</Badge>
             </div>
             {!province || !canton ? <p className="text-neutral-500 text-sm py-10 text-center">Selecciona provincia y cantón para comenzar.</p> : (
               <>
@@ -680,5 +682,6 @@ export default function GeoServicioPage() {
     </div>
   );
 }
+
 
 
