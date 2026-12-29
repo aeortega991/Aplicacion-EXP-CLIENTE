@@ -105,6 +105,8 @@ PERMISSION_RESOURCES = [
     {"key": "veh_rutas_servicio", "module": "Vehículos", "label": "Rutas de servicio", "editable": True},
     {"key": "veh_multas", "module": "Vehículos", "label": "Multas", "editable": True},
     {"key": "veh_mantenimiento", "module": "Vehículos", "label": "Mantenimiento", "editable": True},
+    {"key": "geoservicio", "module": "GeoServicio", "label": "Acceso al módulo", "editable": False},
+    {"key": "geo_consulta", "module": "GeoServicio", "label": "Localizador de parroquias", "editable": False},
     {"key": "herramientas", "module": "Herramientas", "label": "Acceso al módulo", "editable": False},
     {"key": "her_dashboard", "module": "Herramientas", "label": "Inicio", "editable": False},
     {"key": "her_inventario", "module": "Herramientas", "label": "Herramientas (inventario)", "editable": True},
@@ -5736,6 +5738,8 @@ from service_tickets import _put_object as _ts_put_object, _get_object as _ts_ge
 _tallerpay_router = create_tallerpay_router(get_current_user, _effective_perms, db, _ts_put_object, _ts_get_object)
 app.include_router(_tallerpay_router)
 app.add_event_handler("startup", _tallerpay_router.startup)
+from geoservicio import create_geoservicio_router  # noqa: E402
+app.include_router(create_geoservicio_router(db, get_current_user, require_admin, _effective_perms))
 from documents import create_documents_router  # noqa: E402
 _docs_router, _docs_startup = create_documents_router(db, get_current_user, _effective_perms, _send_email, APP_BASE_URL, EMAIL_FROM_NAME, _pdf_brand_header)
 app.include_router(_docs_router)
