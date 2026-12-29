@@ -30,7 +30,7 @@ const loadOCR = () => {
 export const kilometrajeCandidates = (text) => {
   const results = new Set();
   for (const line of String(text || "").split(/\r?\n/)) {
-    const tokens = line.match(/(?<!\d)\d(?:[ .]?\d){3,8}(?!\d)/g) || [];
+    const tokens = line.match(/(?<!\d)(?:\d{4,9}|\d{1,3}(?:[., ]\d{3}){1,2})(?!\d)/g) || [];
     for (const token of tokens) {
       const digits = token.replace(/\D/g, "");
       const value = Number(digits);
@@ -51,6 +51,7 @@ export const validKilometraje = (raw) => {
 export function OdometroOCR({ onConfirm, minKm = null, disabled = false, testId = "odometro" }) {
   const inputRef = useRef(null);
   const workerRef = useRef(null);
+  const previewRef = useRef("");
   const alive = useRef(true);
   const [preview, setPreview] = useState("");
   const [reading, setReading] = useState(false);
@@ -62,6 +63,7 @@ export function OdometroOCR({ onConfirm, minKm = null, disabled = false, testId 
     alive.current = true;
     return () => {
       alive.current = false;
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
       if (workerRef.current) workerRef.current.terminate().catch(() => {});
     };
   }, []);
@@ -74,8 +76,9 @@ export function OdometroOCR({ onConfirm, minKm = null, disabled = false, testId 
       toast.error("Selecciona una fotografía de máximo 8 MB.");
       return;
     }
-    if (preview) URL.revokeObjectURL(preview);
+    if (previewRef.current) URL.revokeObjectURL(previewRef.current);
     const url = URL.createObjectURL(file);
+    previewRef.current = url;
     setPreview(url);
     setChosen("");
     setCandidates([]);
