@@ -11,6 +11,7 @@ from datetime import datetime
 from xml.etree import ElementTree as ET
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pymongo.errors import BulkWriteError
 
@@ -35,6 +36,93 @@ FIELDS = {
     "inicio_prometida": 29,
 }
 DATE_FIELDS = {"fecha_creacion", "fecha_solucion", "fecha_finalizacion", "fecha_compra", "inicio_prometida"}
+
+
+# Encabezados físicos del reporte SAP. Se identifican los campos cuya cabecera
+# original viene vacía sin desplazar ninguna columna.
+SAP_TEMPLATE_HEADERS = [
+    "", "Ticket", "Número de ticket", "Estado", "Equipo de servicio y soporte",
+    "Marca", "Categoría de resolución", "Creado el", "Fecha de solución",
+    "Fecha de finalización", "Cliente", "Cadena", "Tipo Cobertura",
+    "Fecha de solución", "Fecha de compra", "Nº Serie Producto", "Producto",
+    "Descripción del producto", "Resolución", "Categoría de servicio",
+    "Técnico de servicios", "Código de técnico", "Causa no Solución",
+    "ID de categoría de resolución", "Equipo de servicio y soporte",
+    "Código de centro de servicio", "Equipo de técnicos de servicios",
+    "Código de ruta", "Fecha de Inicio Prometida",
+]
+
+
+def build_sap_template():
+    """Plantilla vacía compatible con parse_sap_xlsx; no incluye tickets ficticios."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.comments import Comment
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "SAP"
+    ws.append(SAP_TEMPLATE_HEADERS)
+    ws.freeze_panes = "D2"
+    important = {2, 3, 9, 21, 22, 23, 24, 27, 29}
+    for idx, cell in enumerate(ws[1], 1):
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0F766E" if idx in important else "102C44")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(idx)].width = max(14, min(36, len(str(cell.value or "")) + 5))
+    ws.row_dimensions[1].height = 32
+    ws.column_dimensions["A"].width = 8
+    ws.column_dimensions["B"].width = 46
+    # Keep ticket, technician and item identifiers as text (including leading zeros).
+    for col in (3, 16, 17, 22, 24, 26, 28):
+        for row in range(2, 502):
+            ws.cell(row, col).number_format = "@"
+    for col in (8, 9, 10, 14, 15, 29):
+        for row in range(2, 502):
+            ws.cell(row, col).number_format = "dd/mm/yyyy"
+    notes = {
+        "A1": "Columna reservada de SAP; mantener vacía.",
+        "B1": "Asunto o descripción del ticket; la cabecera Ticket es la que espera SAP.",
+        "C1": "Identificador del ticket actual. No ingresar el asunto aquí.",
+        "I1": "Fecha de solución del ticket. Debe coincidir con N si se completa N.",
+        "U1": "Nombre del técnico de servicios.",
+        "V1": "Código numérico del técnico, de 6 a 15 dígitos, o vacío si no está asignado.",
+        "X1": "Código ACT (ID de categoría de resolución).",
+        "Z1": "Código del centro de servicio.",
+        "AA1": "Nombre de la ruta/equipo de técnicos de servicios.",
+        "AB1": "Código de ruta.",
+    }
+    for address, message in notes.items():
+        ws[address].comment = Comment(message, "TallerPay")
+    guide = wb.create_sheet("Instrucciones")
+    guide.append(["Columna / tema", "Instrucción"])
+    for row in [
+        ("Carga", "Completa la hoja SAP desde la fila 2, sin mover ni eliminar columnas. No introducir datos en esta hoja."),
+        ("A", "Mantener vacía; es una columna reservada del reporte original."),
+        ("B / C", "B: asunto. C: identificador del ticket actual. Mantener la cabecera Ticket en B."),
+        ("H / I / J / N / O / AC", "Fechas Excel o texto DD/MM/AAAA; I y N deben coincidir si ambas están presentes. Usa # o vacío si SAP no registra una fecha."),
+        ("P / Q / R", "Serie, código del producto y descripción del producto."),
+        ("U / V", "Nombre del técnico y su código numérico (6 a 15 dígitos); conservar ceros iniciales."),
+        ("W / X", "Causa de no solución y código ACT."),
+        ("Y / Z / AA / AB", "Equipo operativo, código de centro, ruta y código de ruta, según el reporte original."),
+        ("Validación", "No repetir identificadores. Usa Verificar y previsualizar antes de confirmar la importación."),
+    ]:
+        guide.append(row)
+    for cell in guide[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="102C44")
+    guide.column_dimensions["A"].width = 25
+    guide.column_dimensions["B"].width = 100
+    guide.freeze_panes = "A2"
+    for row in guide.iter_rows(min_row=2):
+        row[1].alignment = Alignment(wrap_text=True, vertical="center")
+        guide.row_dimensions[row[1].row].height = 33
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return out
 
 
 def parse_date(raw):
@@ -390,6 +478,15 @@ def create_sap_router(db, get_current_user, effective_perms):
             return payload, parse_sap_file(payload, file.filename)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+
+    @router.get("/sap/plantilla")
+    async def download_template(user: dict = Depends(get_current_user)):
+        await guard(user)
+        return StreamingResponse(
+            build_sap_template(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="Plantilla_Importacion_SAP.xlsx"'},
+        )
 
     @router.post("/sap/preview")
     async def preview(file: UploadFile = File(...), user: dict = Depends(get_current_user)):

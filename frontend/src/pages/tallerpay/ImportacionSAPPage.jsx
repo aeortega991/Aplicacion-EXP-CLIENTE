@@ -5,7 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { FileUp, Search, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { FileUp, FileDown, Search, AlertTriangle, CheckCircle2 } from "lucide-react";
 
 const FIELDS = [
   ["ticket_id", "Ticket"], ["asunto", "Asunto (columna B)"], ["clasificacion_preliminar", "Clasificación"], ["fecha_solucion", "Fecha solución"],
@@ -27,6 +27,7 @@ export default function ImportacionSAPPage() {
   const [period, setPeriod] = useState("");
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -58,6 +59,32 @@ export default function ImportacionSAPPage() {
     finally {setBusy(false)}
   };
 
+  const downloadTemplate = async () => {
+    setDownloading(true);
+    try {
+      const { data } = await api.get("/tallerpay/sap/plantilla", { responseType: "blob" });
+      if (!(data instanceof Blob) || (await data.slice(0, 2).text()) !== "PK") {
+        throw new Error("El servidor no devolvió una plantilla Excel válida");
+      }
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "Plantilla_Importacion_SAP.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      const body = err?.response?.data;
+      if (body instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await body.text());
+          toast.error(typeof parsed.detail === "string" ? parsed.detail : "No se pudo descargar la plantilla");
+        } catch { toast.error("No se pudo descargar la plantilla"); }
+      } else toast.error(formatApiError(err));
+    } finally { setDownloading(false); }
+  };
+
   const canCommit = canEdit && file && preview && !preview.ya_importado &&
     !preview.total_errores && preview.total_validos > 0;
   const stat = (label,value) => <div className="border rounded-lg bg-white px-4 py-3">
@@ -71,7 +98,12 @@ export default function ImportacionSAPPage() {
       <p className="text-sm text-neutral-500 mt-1">Carga el XML original de SAP o el archivo Excel .xlsx convertido, con la misma validación y protección de duplicados.</p>
     </div>
     <section className="rounded-lg border bg-white p-5 space-y-4">
-      <h2 className="font-semibold">1. Seleccionar archivo SAP (.xml o .xlsx)</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold">1. Seleccionar archivo SAP (.xml o .xlsx)</h2>
+        <Button variant="outline" onClick={downloadTemplate} disabled={downloading}>
+          <FileDown className="w-4 h-4 mr-2"/>{downloading ? "Descargando…" : "Descargar plantilla Excel"}
+        </Button>
+      </div>
       <p className="text-sm text-neutral-600">Ambos formatos conservan las columnas originales: asunto B, ticket C, fecha de solución I, código ACT X y técnico U/V. El archivo .xlsx debe conservar el orden de columnas de SAP. Los registros existentes no se sobrescriben.</p>
       <p className="text-sm text-amber-800">Regla de pago: si el texto de B contiene la palabra ENTREGA o un número de otro ticket, se clasifica CS_NoPago, independientemente de la promoción. El número del ticket actual se toma exclusivamente de C.</p>
       <input type="file" accept=".xml,.xlsx,text/xml,application/xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Archivo SAP XML o XLSX"
