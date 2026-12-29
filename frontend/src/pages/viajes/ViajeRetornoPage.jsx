@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { CornerDownLeft, Lock, Search } from "lucide-react";
 import { TripBadge } from "./TripsTable";
 import { ReturnField } from "./ReturnField";
+import { OdometroOCR, validKilometraje } from "./OdometroOCR";
 
 const SALIDA_KEYS = ["Fecha de Salida", "Placa Vehiculo", "Conductor", "Kms Inicial (Odómetro)"];
 const RET_FIELDS = MODULES.find((m) => m.key === "rutas").fields.filter((f) => !SALIDA_KEYS.includes(f.key));
@@ -42,6 +43,7 @@ export default function ViajeRetornoPage() {
     e.preventDefault();
     const missing = RET_FIELDS.filter((f) => f.required && !f.derived && String(form[f.key] ?? "").trim() === "").map((f) => f.label);
     if (missing.length) { toast.error(`Campos obligatorios: ${missing.join(", ")}`); return; }
+    if (!validKilometraje(form["Kms Final (Odómetro)"])) { toast.error("El KM de regreso debe ser un número entero entre 0 y 999999999"); return; }
     if (form["Fecha de Llegada"] < String(sel["Fecha de Salida"]).slice(0, 10)) { toast.error("La fecha de llegada no puede ser anterior a la fecha de salida"); return; }
     if (Number(form["Kms Final (Odómetro)"]) < Number(sel["Kms Inicial (Odómetro)"] || 0)) { toast.error("El KM de regreso debe ser mayor o igual al KM de salida"); return; }
     setSaving(true);
@@ -100,7 +102,17 @@ export default function ViajeRetornoPage() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {RET_FIELDS.map((f) => (
-                  <ReturnField key={f.key} f={f} value={form[f.key]} merged={merged} onChange={(v) => setForm((s) => ({ ...s, [f.key]: v }))} />
+                  <div key={f.key} className={f.type === "textarea" ? "md:col-span-2" : ""}>
+                    <ReturnField f={f} value={form[f.key]} merged={merged}
+                      onChange={(v) => setForm((s) => ({ ...s, [f.key]: v }))} />
+                    {f.key === "Kms Final (Odómetro)" && (
+                      <div className="mt-2">
+                        <OdometroOCR key={sel.id} testId="retorno-ocr" disabled={saving}
+                          minKm={Number(sel["Kms Inicial (Odómetro)"] || 0)}
+                          onConfirm={(v) => setForm((s) => ({ ...s, [f.key]: v }))} />
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
               <div className="flex gap-2">
