@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import api, { formatApiError } from "@/lib/api";
@@ -63,6 +63,8 @@ export default function GeoServicioPage() {
   const [importing, setImporting] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [showCount, setShowCount] = useState(22);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const searchKeyRef = useRef("");
   const [refresh, setRefresh] = useState(0);
 
   const loadCatalog = async () => {
@@ -79,6 +81,7 @@ export default function GeoServicioPage() {
   const selectedProvinceName = selectedProvince?.name;
 
   useEffect(() => {
+    searchKeyRef.current = JSON.stringify([province, canton, query, category, similar, refresh]);
     setChosen(null);
     setShowCount(22);
     if (!province || !canton || !catalog?.configured) {
@@ -111,6 +114,27 @@ export default function GeoServicioPage() {
     setSimilar(false); setChosen(null); setShowCount(22); setResults([]); setTotal(0);
   };
   const searchNow = () => { setChosen(null); setRefresh((v) => v + 1); };
+  const loadMore = async () => {
+    const next = showCount + 22;
+    if (next <= results.length || results.length >= total) {
+      setShowCount(next);
+      return;
+    }
+    if (loadingMore) return;
+    const signature = searchKeyRef.current;
+    setLoadingMore(true);
+    try {
+      const { data } = await api.get("/geoservicio/buscar", {
+        params: { provincia: province, canton, q: query, categoria: category,
+          similares: similar, limite: 100, offset: results.length }
+      });
+      if (signature !== searchKeyRef.current) return;
+      setResults((previous) => [...previous, ...(data.results || [])]);
+      setShowCount(next);
+    } catch (error) { toast.error(formatApiError(error)); }
+    finally { setLoadingMore(false); }
+  };
+
 
   const importHtml = async (event) => {
     const file = event.target.files?.[0];
@@ -287,11 +311,11 @@ export default function GeoServicioPage() {
                         ) : null}
                       </button>
                     ))}
-                    {results.length > showCount && <Button type="button" variant="outline" className="w-full"
-                      onClick={() => setShowCount((v) => v + 22)}>
-                      <ChevronDown className="w-4 h-4 mr-2" /> Ver más resultados
+                    {total > showCount && <Button type="button" variant="outline" className="w-full" disabled={loadingMore}
+                      onClick={loadMore}>
+                      <ChevronDown className="w-4 h-4 mr-2" /> {loadingMore ? "Cargando…" : "Ver más resultados"}
                     </Button>}
-                    {total > results.length && <p className="text-xs text-neutral-500">Se muestran los primeros {results.length} resultados. Escribe un nombre más específico para reducir la lista.</p>}
+                    {total > results.length && <p className="text-xs text-neutral-500">Resultados paginados: puedes mostrar más o escribir un nombre más específico.</p>}
                   </div>
                 ) : <p className="text-sm text-neutral-500 py-10 text-center">
                   {loading ? "Buscando referencias…" : "No hay coincidencias. Prueba con otra referencia y no asignes una parroquia por suposición."}
