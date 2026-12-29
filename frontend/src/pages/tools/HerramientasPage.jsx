@@ -75,6 +75,8 @@ export default function HerramientasPage() {
     e.preventDefault();
     if (!editing && !form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
     const payload = { ...form, valor: Number(form.valor || 0) };
+    // Herramientas antiguas pueden editarse sin imagen; no borrar su referencia.
+    if (editing && !payload.imagen_data) delete payload.imagen_data;
     try {
       if (editing) {
         await api.patch(`/tools/tools/${editing.id}`, payload);
