@@ -210,6 +210,32 @@ class TransferRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TL-0002", content)
         self.assertIn("7.00", content)
 
+    def test_metrology_frequency_and_status(self):
+        from datetime import date, timedelta
+        source = Path(__file__).parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        functions = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
+        namespace = {"datetime": datetime, "timezone": timezone, "timedelta": timedelta,
+                     "HTTPException": HTTPException}
+        for name in ("_tool_due_date", "_metrology_status", "_metrology_next_date"):
+            node = functions[name]
+            module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+            exec(compile(module, "server.py", "exec"), namespace)
+        status = namespace["_metrology_status"]
+        next_date = namespace["_metrology_next_date"]
+        today = date(2026, 12, 28)
+        self.assertEqual(status({}, today=today), "Sin configurar")
+        self.assertEqual(status({"metrologia_proxima_calibracion": "2027-01-05"}, today=today), "OK")
+        self.assertEqual(status({"metrologia_proxima_calibracion": "2027-01-02"}, today=today), "Cercano")
+        self.assertEqual(status({"metrologia_proxima_calibracion": "2026-12-28"}, today=today), "Cercano")
+        self.assertEqual(status({"metrologia_proxima_calibracion": "2026-12-27"}, today=today), "Atrasado")
+        self.assertEqual(next_date(date(2026, 1, 31), "Mensual").isoformat(), "2026-02-28")
+        self.assertEqual(next_date(date(2026, 8, 31), "Semestral").isoformat(), "2027-02-28")
+        self.assertEqual(next_date(date(2024, 2, 29), "Anual").isoformat(), "2025-02-28")
+        with self.assertRaises(HTTPException):
+            next_date(date(2026, 12, 28), "Semanal")
+        with self.assertRaises(HTTPException):
+            namespace["_tool_due_date"]("31-12-2026")
+
     def test_tool_image_validation(self):
         import base64
         from typing import Optional
