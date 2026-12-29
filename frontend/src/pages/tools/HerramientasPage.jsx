@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import BulkUploadDialog from "@/components/BulkUploadDialog";
 
-const empty = { marca: "", modelo: "", serie: "", descripcion: "", fecha_compra: "", valor: "", imagen_data: "" };
+const empty = { marca: "", modelo: "", serie: "", descripcion: "", fecha_compra: "", valor: "", imagen_data: "", tiene_vencimiento: false, fecha_vencimiento: "", metrologia: false };
 
 export default function HerramientasPage() {
   const { user, can } = useAuth();
@@ -43,6 +43,7 @@ export default function HerramientasPage() {
       marca: r.marca || "", modelo: r.modelo || "", serie: r.serie || "",
       descripcion: r.descripcion || "", fecha_compra: r.fecha_compra || "", valor: r.valor || "",
       imagen_data: r.imagen_data || "",
+      tiene_vencimiento: Boolean(r.tiene_vencimiento), fecha_vencimiento: r.fecha_vencimiento || "", metrologia: Boolean(r.metrologia),
     });
     setOpen(true);
   };
@@ -74,6 +75,7 @@ export default function HerramientasPage() {
   const submit = async (e) => {
     e.preventDefault();
     if (!editing && !form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
+    if (form.tiene_vencimiento && !form.fecha_vencimiento) { toast.error("Ingrese la fecha de vencimiento"); return; }
     const payload = { ...form, valor: Number(form.valor || 0) };
     // Herramientas antiguas pueden editarse sin imagen; no borrar su referencia.
     if (editing && !payload.imagen_data) delete payload.imagen_data;
@@ -272,6 +274,26 @@ export default function HerramientasPage() {
             <div className="space-y-2"><Label>Fecha de compra</Label><Input type="date" value={form.fecha_compra} onChange={(e) => setForm((s) => ({ ...s, fecha_compra: e.target.value }))} /></div>
             <div className="col-span-2 space-y-2"><Label>Descripción</Label><Input value={form.descripcion} onChange={(e) => setForm((s) => ({ ...s, descripcion: e.target.value }))} /></div>
             <div className="space-y-2"><Label>Valor ($)</Label><Input type="number" step="any" value={form.valor} onChange={(e) => setForm((s) => ({ ...s, valor: e.target.value }))} /></div>
+            <div className="col-span-2 flex flex-wrap gap-5 rounded-md border p-3">
+              <label className="flex gap-2 items-center text-sm">
+                <input type="checkbox" checked={form.tiene_vencimiento}
+                  onChange={(e) => setForm((v) => ({ ...v, tiene_vencimiento: e.target.checked, fecha_vencimiento: e.target.checked ? v.fecha_vencimiento : "" }))}
+                  data-testid="tool-has-expiry" /> Tiene vencimiento
+              </label>
+              <label className="flex gap-2 items-center text-sm">
+                <input type="checkbox" checked={form.metrologia}
+                  onChange={(e) => setForm((v) => ({ ...v, metrologia: e.target.checked }))}
+                  data-testid="tool-is-metrology" /> Metrología
+              </label>
+              {form.tiene_vencimiento && (
+                <div className="w-full space-y-1">
+                  <Label>Fecha de vencimiento *</Label>
+                  <Input type="date" required value={form.fecha_vencimiento || ""}
+                    onChange={(e) => setForm((v) => ({ ...v, fecha_vencimiento: e.target.value }))}
+                    data-testid="tool-expiry-date" />
+                </div>
+              )}
+            </div>
             <div className="col-span-2 space-y-2">
               <Label>Imagen de referencia *</Label>
               <Input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectImage} data-testid="tool-reference-image" />
