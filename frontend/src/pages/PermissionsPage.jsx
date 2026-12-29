@@ -9,7 +9,7 @@ import { ShieldCheck, ArrowLeft, Save, Eye, Pencil } from "lucide-react";
 import { toast } from "sonner";
 
 const ROLE_LABELS = {
-  user: "Usuario", coordinador: "Coordinador", lider: "Líder",
+  user: "Usuario", coordinador: "Coordinador", lider: "Líder", bodeguero: "Bodeguero",
   tesorero: "Tesorero", gerente: "Gerente", tecnico: "Técnico", analista_tecnico: "Analista Técnico",
 };
 
