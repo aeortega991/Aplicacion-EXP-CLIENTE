@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { SearchSelect } from "@/components/SearchSelect";
 import { AlertTriangle, CheckCircle2, Navigation } from "lucide-react";
 import { TripsTable } from "./TripsTable";
+import { OdometroOCR, validKilometraje } from "./OdometroOCR";
 
 const today = () => new Date().toLocaleDateString("en-CA");
 const empty = () => ({ fecha_salida: today(), placa: "", conductor_id: "", km_salida: "", ruta_id: "" });
@@ -53,6 +54,10 @@ export default function ViajeSalidaPage() {
     e.preventDefault();
     const missing = REQUIRED.filter(([k]) => String(form[k] ?? "").trim() === "").map(([, l]) => l);
     if (missing.length) { toast.error(`Campos obligatorios: ${missing.join(", ")}`); return; }
+    if (!validKilometraje(form.km_salida)) { toast.error("El KM de salida debe ser un número entero entre 0 y 999999999"); return; }
+    const lastKm = trips.filter((t) => t["Placa Vehiculo"] === form.placa)
+      .reduce((max, t) => Math.max(max, Number(t["Kms Final (Odómetro)"] || t["Kms Inicial (Odómetro)"] || 0)), 0);
+    if (Number(form.km_salida) < lastKm) { toast.error(`KM salida inferior al último registrado (${lastKm} km). Revisa la lectura.`); return; }
     setSaving(true);
     try {
       const { data } = await api.post("/viajes/salida", { ...form, km_salida: Number(form.km_salida) });
@@ -91,7 +96,10 @@ export default function ViajeSalidaPage() {
             </div>
             <div className="space-y-2">
               <Label>KM salida (Odómetro) *</Label>
-              <Input type="number" step="any" min="0" value={form.km_salida} onChange={(e) => set("km_salida")(e.target.value)} data-testid="salida-km" />
+              <Input type="number" step="1" min="0" max="999999999" value={form.km_salida} onChange={(e) => set("km_salida")(e.target.value)} data-testid="salida-km" />
+              <OdometroOCR onConfirm={set("km_salida")} disabled={saving} testId="salida-ocr"
+                minKm={trips.filter((t) => t["Placa Vehiculo"] === form.placa)
+                  .reduce((max, t) => Math.max(max, Number(t["Kms Final (Odómetro)"] || t["Kms Inicial (Odómetro)"] || 0)), 0)} />
             </div>
             <div className="space-y-2 lg:col-span-2">
               <Label>Ruta * {routeInfo?.ciudad && <span className="text-xs text-neutral-400">· rutas activas de {routeInfo.ciudad}</span>}</Label>
