@@ -161,7 +161,7 @@ def _default_perms_for_role(role: str) -> dict:
                     "her_devoluciones", "her_traspasos", "her_reporte_actual", "her_reporte_historico",
                     "her_historial_tecnico", "her_bajas", "her_metrologia"):
             if key in perms:
-                perms[key] = {"view": True, "edit": key in _EDITABLE_KEYS}
+                perms[key] = {"view": True, "edit": False}  # Mínimo privilegio; admin puede otorgar edición
         return perms
     if role == "analista_tecnico":
         perms = {r["key"]: {"view": False, "edit": False} for r in PERMISSION_RESOURCES}
