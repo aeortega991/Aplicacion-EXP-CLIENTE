@@ -1,4 +1,6 @@
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import api from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Wrench, ClipboardCheck, FileBarChart, History, Ban, ArrowLeft, LogOut, LayoutDashboard, RotateCcw, ArrowRightLeft, Warehouse, UserRound, MapPinned, FlaskConical, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +9,17 @@ import { Badge } from "@/components/ui/badge";
 export default function ToolsLayout() {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    if (!["lider", "bodeguero"].includes(user?.role)) return;
+    let mounted = true;
+    const refresh = () => api.get("/tools/notificaciones").then(({data}) => {
+      if (mounted) setUnread(data.filter((n) => !n.leida).length);
+    }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [user?.role]);
   const doLogout = () => { logout(); navigate("/login"); };
 
   const navClass = ({ isActive }) =>
@@ -85,6 +98,7 @@ export default function ToolsLayout() {
           {["lider", "bodeguero"].includes(user?.role) && (
             <NavLink to="/herramientas/notificaciones" className={navClass} data-testid="nav-tool-notifications">
               <Bell className="w-4 h-4" /> <span>Notificaciones</span>
+              {unread > 0 && <Badge className="ml-auto bg-amber-500 text-white">{unread}</Badge>}
             </NavLink>
           )}
           {can("her_metrologia") && (
