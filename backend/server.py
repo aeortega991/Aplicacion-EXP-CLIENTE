@@ -2525,6 +2525,88 @@ async def update_tool(tool_id: str, payload: ToolUpdate, user: dict = Depends(ge
         )
     return {"ok": True}
 
+class MetrologyConfigIn(BaseModel):
+    frecuencia: str
+    proxima_calibracion: str
+
+
+class MetrologyCalibrationIn(BaseModel):
+    fecha_calibracion: str
+    certificado_url: str
+
+
+@api.get("/tools/metrologia")
+async def list_metrology_tools(user: dict = Depends(get_current_user)):
+    docs = await db.tools.find({"metrologia": True}, {"_id": 0, "imagen_data": 0}).to_list(5000)
+    return [{**d, "metrologia_estado": _metrology_status(d)} for d in docs]
+
+
+@api.put("/tools/metrologia/{tool_id}/config")
+async def configure_metrology(tool_id: str, payload: MetrologyConfigIn,
+                              user: dict = Depends(get_current_user)):
+    await _require_resource_edit("her_metrologia", user)
+    if payload.frecuencia not in ("Mensual", "Semestral", "Anual"):
+        raise HTTPException(422, "Frecuencia debe ser Mensual, Semestral o Anual")
+    when = _tool_due_date(payload.proxima_calibracion, "próxima calibración")
+    if not when:
+        raise HTTPException(422, "Ingrese una fecha de próxima calibración")
+    tool = await db.tools.find_one({"id": tool_id, "metrologia": True}, {"_id": 0})
+    if not tool:
+        raise HTTPException(404, "Herramienta de metrología no encontrada")
+    # No reemplazar silenciosamente una fecha vencida: exigir certificado e historial.
+    if tool.get("metrologia_proxima_calibracion") and _metrology_status(tool) == "Atrasado":
+        raise HTTPException(409, "Calibración atrasada: registre fecha y certificado para renovar")
+    if tool.get("metrologia_historial"):
+        raise HTTPException(409, "La próxima calibración se renueva únicamente registrando una calibración")
+    await db.tools.update_one({"id": tool_id}, {"$set": {
+        "metrologia_frecuencia": payload.frecuencia,
+        "metrologia_proxima_calibracion": when.isoformat(),
+    }})
+    return {"ok": True, "metrologia_estado": _metrology_status({"metrologia_proxima_calibracion": when.isoformat()})}
+
+
+@api.post("/tools/metrologia/{tool_id}/calibraciones")
+async def register_metrology_calibration(tool_id: str, payload: MetrologyCalibrationIn,
+                                         user: dict = Depends(get_current_user)):
+    await _require_resource_edit("her_metrologia", user)
+    from urllib.parse import urlparse
+    url = payload.certificado_url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or len(url) > 2000:
+        raise HTTPException(422, "El certificado debe ser un enlace HTTPS válido")
+    calibrated = _tool_due_date(payload.fecha_calibracion, "fecha de calibración")
+    if not calibrated:
+        raise HTTPException(422, "Ingrese la fecha de calibración")
+    today = datetime.now(timezone(timedelta(hours=-5))).date()
+    if calibrated > today:
+        raise HTTPException(422, "La calibración no puede tener una fecha futura")
+    tool = await db.tools.find_one({"id": tool_id, "metrologia": True}, {"_id": 0})
+    if not tool:
+        raise HTTPException(404, "Herramienta de metrología no encontrada")
+    frequency = tool.get("metrologia_frecuencia")
+    if frequency not in ("Mensual", "Semestral", "Anual"):
+        raise HTTPException(422, "Configure primero la frecuencia de metrología")
+    history = tool.get("metrologia_historial") or []
+    if history and calibrated.isoformat() <= history[-1].get("fecha_calibracion", ""):
+        raise HTTPException(422, "La fecha debe ser posterior a la última calibración registrada")
+    next_date = _metrology_next_date(calibrated, frequency)
+    if next_date <= today:
+        raise HTTPException(422, "La calibración registrada ya se encuentra vencida; revise la fecha")
+    record = {
+        "id": str(uuid.uuid4()), "fecha_calibracion": calibrated.isoformat(),
+        "certificado_url": url, "frecuencia": frequency,
+        "proxima_calibracion": next_date.isoformat(),
+        "registrado_por": user.get("username"),
+        "registrado_el": datetime.now(timezone.utc).isoformat(),
+    }
+    # Una sola actualización atómica mantiene el historial junto con la fecha vigente.
+    await db.tools.update_one({"id": tool_id, "metrologia": True}, {
+        "$push": {"metrologia_historial": record},
+        "$set": {"metrologia_proxima_calibracion": next_date.isoformat()},
+    })
+    return {"ok": True, "registro": record, "metrologia_estado": _metrology_status({"metrologia_proxima_calibracion": next_date.isoformat()})}
+
+
 @api.get("/tools/technicians")
 async def list_techs(user: dict = Depends(get_current_user)):
     docs = await db.tool_technicians.find({}, {"_id": 0}).to_list(5000)
