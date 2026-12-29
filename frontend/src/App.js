@@ -33,6 +33,7 @@ import HistorialTecnicoPage from "@/pages/tools/HistorialTecnicoPage";
 import { ReporteActual, ReporteHistorico } from "@/pages/tools/ReportesPage";
 import BajasPage from "@/pages/tools/BajasPage";
 import MetrologiaPage from "@/pages/tools/MetrologiaPage";
+import ToolNotificationsPage from "@/pages/tools/ToolNotificationsPage";
 import GastosLayout from "@/layouts/GastosLayout";
 import GastosDashboard from "@/pages/gastos/GastosDashboard";
 import SolicitudesPage from "@/pages/gastos/SolicitudesPage";
@@ -145,6 +146,7 @@ function App() {
             <Route path="reporte-historico" element={<ReporteHistorico />} />
             <Route path="bajas" element={<BajasPage />} />
             <Route path="metrologia" element={<RequireAccess resource="her_metrologia"><MetrologiaPage /></RequireAccess>} />
+            <Route path="notificaciones" element={<ToolNotificationsPage />} />
             <Route path="usuarios" element={<AdminOnly><UsersPage /></AdminOnly>} />
             <Route path="ciudades" element={<AdminOnly><CiudadesPage /></AdminOnly>} />
           </Route>
