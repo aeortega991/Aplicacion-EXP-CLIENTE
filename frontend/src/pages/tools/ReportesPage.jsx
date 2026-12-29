@@ -41,13 +41,21 @@ function ReportContent({ mode }) {
   };
 
   const downloadCurrentInventory = async () => {
-    if (mode !== "current" || technicianId === "__all__" || downloading) return;
+    if (mode !== "current" || downloading || (technicianId === "__all__" && ciudad === "__all__")) return;
     setDownloading(true);
     try {
-      const response = await api.get(`/tools/reports/current/technician/${encodeURIComponent(technicianId)}/pdf`, { responseType: "blob" });
-      const tech = cityTechs.find((t) => t.id === technicianId);
-      const code = String(tech?.codigo || technicianId).replace(/[^a-zA-Z0-9_-]/g, "_");
-      await savePdfBlob(response.data, `inventario_vigente_${code}.pdf`);
+      if (technicianId !== "__all__") {
+        const response = await api.get(`/tools/reports/current/technician/${encodeURIComponent(technicianId)}/pdf`, { responseType: "blob" });
+        const tech = cityTechs.find((t) => t.id === technicianId);
+        const code = String(tech?.codigo || technicianId).replace(/[^a-zA-Z0-9_-]/g, "_");
+        await savePdfBlob(response.data, `inventario_vigente_${code}.pdf`);
+      } else {
+        const response = await api.get("/tools/reports/current/city/pdf", {
+          params: { ciudad }, responseType: "blob"
+        });
+        const code = ciudad.replace(/[^a-zA-Z0-9_-]/g, "_");
+        await savePdfBlob(response.data, `inventario_tecnicos_${code}.pdf`);
+      }
     } catch (err) {
       toast.error(`No se pudo descargar el inventario: ${err?.response ? await pdfErrorMessage(err) : (err?.message || "Error desconocido")}`);
     } finally {
@@ -84,10 +92,10 @@ function ReportContent({ mode }) {
             </div>
           )}
           {mode === "current" && (
-            <Button onClick={downloadCurrentInventory} disabled={technicianId === "__all__" || downloading}
+            <Button onClick={downloadCurrentInventory} disabled={downloading || (technicianId === "__all__" && ciudad === "__all__")}
               className="bg-red-600 hover:bg-red-700 text-white gap-2" data-testid="current-technician-inventory-pdf">
               <Download className="w-4 h-4" />
-              {downloading ? "Generando PDF…" : "Descargar inventario PDF"}
+              {downloading ? "Generando PDF…" : technicianId !== "__all__" ? "PDF del técnico" : "PDF de todos los técnicos"}
             </Button>
           )}
           <div className="ml-auto text-right">
