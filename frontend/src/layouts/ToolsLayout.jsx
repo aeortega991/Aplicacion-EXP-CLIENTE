@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { Wrench, ClipboardCheck, FileBarChart, History, Ban, ArrowLeft, LogOut, LayoutDashboard, RotateCcw, ArrowRightLeft, Warehouse, UserRound, MapPinned } from "lucide-react";
+import { Wrench, ClipboardCheck, FileBarChart, History, Ban, ArrowLeft, LogOut, LayoutDashboard, RotateCcw, ArrowRightLeft, Warehouse, UserRound, MapPinned, FlaskConical, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
@@ -80,6 +80,11 @@ export default function ToolsLayout() {
           {can("her_historial_tecnico") && (
             <NavLink to="/herramientas/historial-tecnico" className={navClass} data-testid="nav-historial-tec">
               <UserRound className="w-4 h-4" /> <span>Historial técnico</span>
+            </NavLink>
+          )}
+          {can("her_metrologia") && (
+            <NavLink to="/herramientas/metrologia" className={navClass} data-testid="nav-metrologia">
+              <FlaskConical className="w-4 h-4" /> <span>Metrología</span>
             </NavLink>
           )}
           {can("her_bajas") && (
