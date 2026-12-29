@@ -88,7 +88,7 @@ export default function ViajeSalidaPage() {
             </div>
             <div className="space-y-2">
               <Label>Vehículo (Placa) *</Label>
-              <SearchSelect value={form.placa} onChange={set("placa")} options={vehicles} placeholder="Seleccionar vehículo" testId="salida-vehiculo" />
+              <SearchSelect value={form.placa} onChange={(placa) => setForm((v) => ({ ...v, placa, km_salida: placa === v.placa ? v.km_salida : "" }))} options={vehicles} placeholder="Seleccionar vehículo" testId="salida-vehiculo" />
             </div>
             <div className="space-y-2">
               <Label>Conductor (Técnico) *</Label>
@@ -97,7 +97,7 @@ export default function ViajeSalidaPage() {
             <div className="space-y-2">
               <Label>KM salida (Odómetro) *</Label>
               <Input type="number" step="1" min="0" max="999999999" value={form.km_salida} onChange={(e) => set("km_salida")(e.target.value)} data-testid="salida-km" />
-              <OdometroOCR onConfirm={set("km_salida")} disabled={saving} testId="salida-ocr"
+              <OdometroOCR onConfirm={set("km_salida")} onPhotoSelected={() => set("km_salida")("")} disabled={saving} testId="salida-ocr"
                 minKm={trips.filter((t) => t["Placa Vehiculo"] === form.placa)
                   .reduce((max, t) => Math.max(max, Number(t["Kms Final (Odómetro)"] || t["Kms Inicial (Odómetro)"] || 0)), 0)} />
             </div>
