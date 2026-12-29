@@ -14,6 +14,20 @@ import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import BulkUploadDialog from "@/components/BulkUploadDialog";
 
+// Catálogo de sugerencias derivado del inventario, sin mantener una tabla duplicada.
+const normalizeCatalogValue = (value) => String(value || "").trim().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
+
+const uniqueCatalogValues = (values) => {
+  const distinct = new Map();
+  for (const value of values) {
+    const text = String(value || "").trim();
+    const key = normalizeCatalogValue(text);
+    if (key && !distinct.has(key)) distinct.set(key, text);
+  }
+  return [...distinct.values()].sort((a, b) => a.localeCompare(b, "es", { sensitivity: "base" }));
+};
+
 const empty = { marca: "", modelo: "", serie: "", descripcion: "", fecha_compra: "", valor: "", imagen_data: "", tiene_vencimiento: false, fecha_vencimiento: "", metrologia: false };
 
 export default function HerramientasPage() {
@@ -35,6 +49,20 @@ export default function HerramientasPage() {
     const s = q.toLowerCase();
     return rows.filter((r) => Object.values(r).some((v) => String(v || "").toLowerCase().includes(s)));
   }, [rows, q]);
+
+  // Sugerencias vivas de herramientas registradas, incluso inactivas.
+  const marcasDisponibles = useMemo(() => uniqueCatalogValues(rows.map((r) => r.marca)), [rows]);
+  const modelosDisponibles = useMemo(() => {
+    const marca = normalizeCatalogValue(form.marca);
+    const rowsDeMarca = marca
+      ? rows.filter((r) => normalizeCatalogValue(r.marca) === marca)
+      : rows;
+    return uniqueCatalogValues(rowsDeMarca.map((r) => r.modelo));
+  }, [rows, form.marca]);
+
+  const canonicalValue = (value, options) =>
+    options.find((option) => normalizeCatalogValue(option) === normalizeCatalogValue(value))
+    || String(value || "").trim();
 
   const openCreate = () => { setEditing(null); setForm(empty); setOpen(true); };
   const openEdit = (r) => {
@@ -76,7 +104,12 @@ export default function HerramientasPage() {
     e.preventDefault();
     if (!editing && !form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
     if (form.tiene_vencimiento && !form.fecha_vencimiento) { toast.error("Ingrese la fecha de vencimiento"); return; }
-    const payload = { ...form, valor: Number(form.valor || 0) };
+    const marca = canonicalValue(form.marca, marcasDisponibles);
+    const modelosDeMarca = uniqueCatalogValues(rows
+      .filter((r) => normalizeCatalogValue(r.marca) === normalizeCatalogValue(marca))
+      .map((r) => r.modelo));
+    const modelo = canonicalValue(form.modelo, modelosDeMarca);
+    const payload = { ...form, marca, modelo, valor: Number(form.valor || 0) };
     // Herramientas antiguas pueden editarse sin imagen; no borrar su referencia.
     if (editing && !payload.imagen_data) delete payload.imagen_data;
     try {
@@ -268,8 +301,26 @@ export default function HerramientasPage() {
             <DialogDescription>El ID se genera automáticamente al crear.</DialogDescription>
           </DialogHeader>
           <form onSubmit={submit} className="grid grid-cols-2 gap-4">
-            <div className="space-y-2"><Label>Marca *</Label><Input value={form.marca} onChange={(e) => setForm((s) => ({ ...s, marca: e.target.value }))} required /></div>
-            <div className="space-y-2"><Label>Modelo</Label><Input value={form.modelo} onChange={(e) => setForm((s) => ({ ...s, modelo: e.target.value }))} /></div>
+            <div className="space-y-2">
+              <Label htmlFor="tool-brand">Marca *</Label>
+              <Input id="tool-brand" list="tool-brand-options" autoComplete="off"
+                data-testid="tool-brand-autocomplete" value={form.marca} required
+                placeholder="Escribe para buscar marcas"
+                onChange={(e) => setForm((previous) => ({ ...previous, marca: e.target.value }))} />
+              <datalist id="tool-brand-options">
+                {marcasDisponibles.map((marca) => <option key={marca} value={marca} />)}
+              </datalist>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="tool-model">Modelo</Label>
+              <Input id="tool-model" list="tool-model-options" autoComplete="off"
+                data-testid="tool-model-autocomplete" value={form.modelo}
+                placeholder="Escribe para buscar modelos"
+                onChange={(e) => setForm((previous) => ({ ...previous, modelo: e.target.value }))} />
+              <datalist id="tool-model-options">
+                {modelosDisponibles.map((modelo) => <option key={modelo} value={modelo} />)}
+              </datalist>
+            </div>
             <div className="space-y-2"><Label>Serie</Label><Input value={form.serie} onChange={(e) => setForm((s) => ({ ...s, serie: e.target.value }))} /></div>
             <div className="space-y-2"><Label>Fecha de compra</Label><Input type="date" value={form.fecha_compra} onChange={(e) => setForm((s) => ({ ...s, fecha_compra: e.target.value }))} /></div>
             <div className="col-span-2 space-y-2"><Label>Descripción</Label><Input value={form.descripcion} onChange={(e) => setForm((s) => ({ ...s, descripcion: e.target.value }))} /></div>
