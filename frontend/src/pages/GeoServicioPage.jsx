@@ -287,7 +287,7 @@ export default function GeoServicioPage() {
                         ) : null}
                       </button>
                     ))}
-                    {total > showCount && <Button type="button" variant="outline" className="w-full"
+                    {results.length > showCount && <Button type="button" variant="outline" className="w-full"
                       onClick={() => setShowCount((v) => v + 22)}>
                       <ChevronDown className="w-4 h-4 mr-2" /> Ver más resultados
                     </Button>}
