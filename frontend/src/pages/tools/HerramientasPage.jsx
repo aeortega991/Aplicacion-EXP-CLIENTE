@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import BulkUploadDialog from "@/components/BulkUploadDialog";
 
-const empty = { marca: "", modelo: "", serie: "", descripcion: "", fecha_compra: "", valor: "" };
+const empty = { marca: "", modelo: "", serie: "", descripcion: "", fecha_compra: "", valor: "", imagen_data: "" };
 
 export default function HerramientasPage() {
   const { user, can } = useAuth();
@@ -42,12 +42,38 @@ export default function HerramientasPage() {
     setForm({
       marca: r.marca || "", modelo: r.modelo || "", serie: r.serie || "",
       descripcion: r.descripcion || "", fecha_compra: r.fecha_compra || "", valor: r.valor || "",
+      imagen_data: r.imagen_data || "",
     });
     setOpen(true);
   };
 
+  const selectImage = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024) {
+      toast.error("Selecciona una imagen JPG, PNG o WEBP de hasta 8 MB.");
+      event.target.value = "";
+      return;
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 900 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      let data = canvas.toDataURL("image/jpeg", 0.7);
+      if (data.length > 370000) data = canvas.toDataURL("image/jpeg", 0.4);
+      if (data.length > 370000) { toast.error("La imagen sigue siendo demasiado grande. Usa una foto más pequeña."); return; }
+      setForm((old) => ({ ...old, imagen_data: data }));
+    } catch (_) { toast.error("No se pudo procesar la fotografía."); }
+    event.target.value = "";
+  };
+
   const submit = async (e) => {
     e.preventDefault();
+    if (!form.imagen_data) { toast.error("Adjunta una imagen de referencia de la herramienta."); return; }
     const payload = { ...form, valor: Number(form.valor || 0) };
     try {
       if (editing) {
@@ -169,6 +195,7 @@ export default function HerramientasPage() {
                 />
               </TableHead>
               <TableHead className="text-xs uppercase tracking-wider">ID</TableHead>
+              <TableHead className="text-xs uppercase tracking-wider">Imagen</TableHead>
               <TableHead className="text-xs uppercase tracking-wider">Marca</TableHead>
               <TableHead className="text-xs uppercase tracking-wider">Modelo</TableHead>
               <TableHead className="text-xs uppercase tracking-wider">Serie</TableHead>
@@ -186,6 +213,7 @@ export default function HerramientasPage() {
                   <Checkbox checked={selected.includes(r.id)} onCheckedChange={() => toggleRow(r.id)} data-testid={`bulk-row-${r.tool_id}`} />
                 </TableCell>
                 <TableCell className="font-mono">{r.tool_id}</TableCell>
+                <TableCell>{r.imagen_data ? <img src={r.imagen_data} alt={`Herramienta ${r.tool_id}`} className="h-12 w-12 object-cover rounded border" loading="lazy" /> : <span className="text-xs text-neutral-400">Sin imagen</span>}</TableCell>
                 <TableCell className="font-medium">{r.marca || "—"}</TableCell>
                 <TableCell>{r.modelo || "—"}</TableCell>
                 <TableCell className="font-mono text-xs">{r.serie || "—"}</TableCell>
@@ -242,6 +270,11 @@ export default function HerramientasPage() {
             <div className="space-y-2"><Label>Fecha de compra</Label><Input type="date" value={form.fecha_compra} onChange={(e) => setForm((s) => ({ ...s, fecha_compra: e.target.value }))} /></div>
             <div className="col-span-2 space-y-2"><Label>Descripción</Label><Input value={form.descripcion} onChange={(e) => setForm((s) => ({ ...s, descripcion: e.target.value }))} /></div>
             <div className="space-y-2"><Label>Valor ($)</Label><Input type="number" step="any" value={form.valor} onChange={(e) => setForm((s) => ({ ...s, valor: e.target.value }))} /></div>
+            <div className="col-span-2 space-y-2">
+              <Label>Imagen de referencia *</Label>
+              <Input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectImage} data-testid="tool-reference-image" />
+              {form.imagen_data ? <img src={form.imagen_data} alt="Vista previa de herramienta" className="max-h-44 rounded border object-contain" /> : <p className="text-xs text-neutral-500">Foto obligatoria para crear herramientas manualmente. JPG, PNG o WEBP.</p>}
+            </div>
             <DialogFooter className="col-span-2">
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
               <Button type="submit" className="bg-red-600 hover:bg-red-700 text-white">{editing ? "Guardar" : "Crear"}</Button>
