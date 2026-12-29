@@ -155,6 +155,14 @@ _VALID_RES_KEYS = {r["key"] for r in PERMISSION_RESOURCES}
 def _default_perms_for_role(role: str) -> dict:
     """Valores por defecto: ver=sí para todos; crear/editar=solo admin (false para el resto).
     Técnico: sin Herramientas; en Vehículos solo lectura; solo registra Rutas (sin ver listado)."""
+    if role == "bodeguero":
+        perms = {r["key"]: {"view": False, "edit": False} for r in PERMISSION_RESOURCES}
+        for key in ("herramientas", "her_dashboard", "her_inventario", "her_bodegas", "her_asignaciones",
+                    "her_devoluciones", "her_traspasos", "her_reporte_actual", "her_reporte_historico",
+                    "her_historial_tecnico", "her_bajas", "her_metrologia"):
+            if key in perms:
+                perms[key] = {"view": True, "edit": key in _EDITABLE_KEYS}
+        return perms
     if role == "analista_tecnico":
         perms = {r["key"]: {"view": False, "edit": False} for r in PERMISSION_RESOURCES}
         for r in PERMISSION_RESOURCES:  # Entregas de documentos y Ticket servicio: visibles por defecto
