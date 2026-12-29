@@ -3166,7 +3166,8 @@ def _build_city_current_inventory_pdf(ciudad: str, technicians: list, items: lis
         ]))
         heading = Paragraph(f"{escape(name)} · {escape(str(tech.get('codigo') or '-'))}",
                             styles["CityInventoryTech"])
-        story.append(KeepTogether([heading, table]))
+        story.append(heading)
+        story.append(table)
     story.append(Spacer(1, 16))
     story.append(Paragraph(
         f"<b>RESUMEN CIUDAD:</b> {len(technicians)} técnicos · {len(items)} herramientas vigentes · "
