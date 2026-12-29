@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
-import { Truck, Wrench, LogOut, ArrowRight, Receipt, ShieldCheck, Ticket, FileSignature, FileSpreadsheet } from "lucide-react";
+import { Truck, Wrench, LogOut, ArrowRight, Receipt, ShieldCheck, Ticket, FileSignature, FileSpreadsheet, MapPinned } from "lucide-react";
 
 const ModuleCard = ({ to, icon: Icon, title, subtitle, tag, gradient, testId }) => (
   <Link
@@ -67,6 +67,17 @@ export default function Hub() {
               tag="8 módulos"
               gradient="bg-gradient-to-br from-red-600 to-red-800"
               testId="hub-vehicles-card"
+            />
+          )}
+          {can("geoservicio") && can("geo_consulta") && (
+            <ModuleCard
+              to="/geoservicio"
+              icon={MapPinned}
+              title="GeoServicio"
+              subtitle="Consulta parroquias, cantones, macrozonas y referencias del cliente con validaciones territoriales."
+              tag="Geografía"
+              gradient="bg-gradient-to-br from-teal-700 to-[#102c44]"
+              testId="hub-geoservicio-card"
             />
           )}
           {can("herramientas") && (
